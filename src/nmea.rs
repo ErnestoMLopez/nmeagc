@@ -267,7 +267,7 @@ pub fn run_nmea_handler<R: BufRead>(
             _ => {
                 let sentence =
                     std::str::from_utf8(&line).wrap_err("Error decoding NMEA sentence")?;
-                let sentence = sentence.strip_suffix("\r\n").unwrap_or(sentence);
+                let sentence = sentence.trim_end_matches(['\r', '\n']);
 
                 let parsed = nmea::parse_str(sentence);
 
@@ -302,48 +302,6 @@ pub fn run_nmea_handler<R: BufRead>(
     }
 
     Ok(())
-
-    // for sentence in TEST_SENTENCES {
-    //     thread::sleep(Duration::from_millis(1000));
-
-    //     let raw_status: RawNmeaStatus;
-
-    //     let mut nmea_parser = parser.lock().expect("mutex poisoned");
-
-    //     match nmea_parser.parse(sentence) {
-    //         Ok(sentence_type) => {
-    //             raw_status = match sentence_type {
-    //                 SentenceType::GGA
-    //                 | SentenceType::RMC
-    //                 | SentenceType::GNS
-    //                 | SentenceType::GSA
-    //                 | SentenceType::GSV
-    //                 | SentenceType::GLL => RawNmeaStatus::Gnss,
-    //                 _ => RawNmeaStatus::Other,
-    //             };
-
-    //             actor.send(Event::App(AppEvent::NmeaMessage(sentence_type)))
-    //         }
-    //         Err(err) => {
-    //             // Atajamos los casos que nos interesarían, pero como no son soportados por la
-    // librería nmea, los             // marcamos como tales, dejando a todos los demás no
-    // categorizados.             raw_status = match err {
-    //                 nmea::Error::Unsupported(SentenceType::GST) => RawNmeaStatus::Unimplemented,
-    //                 nmea::Error::Unsupported(_) => RawNmeaStatus::Other,
-    //                 _ => RawNmeaStatus::Error,
-    //             }
-    //         }
-    //     }
-
-    //     let nmea_log = RawNmeaLog {
-    //         sentence: sentence.to_string(),
-    //         status: raw_status,
-    //     };
-
-    //     actor.send(Event::App(AppEvent::RawNmeaSentence(nmea_log)));
-    // }
-
-    // Ok(())
 }
 
 fn is_read_timeout(err: &io::Error) -> bool {
@@ -352,96 +310,6 @@ fn is_read_timeout(err: &io::Error) -> bool {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
     )
 }
-
-// const TEST_SENTENCES: &[&str] = &[
-//     "!AIVDM,1,1,,A,H42O55i18tMET00000000000000,2*6D",
-//     "!AIVDM,1,1,,A,H42O55lti4hhhilD3nink000?050,0*40",
-//     "$GPGST,182141.000,15.5,15.3,7.2,21.8,0.9,0.5,0.8*54",
-//     "$GAGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*56",
-//     "$GPGGA,172400.00,3455.1280,S,05757.7830,W,1,08,0.9,25.0,M,10.0,M,,*54",
-//     "$GPRMC,172400.00,A,3455.1280,S,05757.7830,W,60.0,180.0,110726,,,A*6D",
-//     "$GNGNS,172400.00,3455.1280,S,05757.7830,W,AA,08,0.9,25.0,10.0,,0000*60",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1280,S,05757.7830,W,172400.00,A,A*66",
-//     "$GPGGA,172401.00,3455.1340,S,05757.7860,W,1,08,0.9,25.0,M,10.0,M,,*5D",
-//     "$GPRMC,172401.00,A,3455.1340,S,05757.7860,W,60.0,180.0,110726,,,A*64",
-//     "$GNGNS,172401.00,3455.1340,S,05757.7860,W,AA,08,0.9,25.0,10.0,,0000*69",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1340,S,05757.7860,W,172401.00,A,A*6F",
-//     "$GPGGA,172402.00,3455.1400,S,05757.7890,W,1,08,0.9,25.0,M,10.0,M,,*52",
-//     "$GPRMC,172402.00,A,3455.1400,S,05757.7890,W,60.0,180.0,110726,,,A*6B",
-//     "$GNGNS,172402.00,3455.1400,S,05757.7890,W,AA,08,0.9,25.0,10.0,,0000*66",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1400,S,05757.7890,W,172402.00,A,A*60",
-//     "$GPGGA,172403.00,3455.1460,S,05757.7920,W,1,08,0.9,25.0,M,10.0,M,,*5F",
-//     "$GPRMC,172403.00,A,3455.1460,S,05757.7920,W,60.0,180.0,110726,,,A*66",
-//     "$GNGNS,172403.00,3455.1460,S,05757.7920,W,AA,08,0.9,25.0,10.0,,0000*6B",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1460,S,05757.7920,W,172403.00,A,A*6D",
-//     "$GPGGA,172404.00,3455.1520,S,05757.7950,W,1,08,0.9,25.0,M,10.0,M,,*5A",
-//     "$GPRMC,172404.00,A,3455.1520,S,05757.7950,W,60.0,180.0,110726,,,A*63",
-//     "$GNGNS,172404.00,3455.1520,S,05757.7950,W,AA,08,0.9,25.0,10.0,,0000*6E",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1520,S,05757.7950,W,172404.00,A,A*68",
-//     "$GPRMC,172404.00,A,3455.1500,S,05757.5900,W,60.0,180.0,110726,,,A*00",
-//     "$GPGGA,172405.00,3455.1580,S,05757.7980,W,1,08,0.9,25.0,M,10.0,M,,*5C",
-//     "$GPRMC,172405.00,A,3455.1580,S,05757.7980,W,60.0,180.0,110726,,,A*65",
-//     "$GNGNS,172405.00,3455.1580,S,05757.7980,W,AA,08,0.9,25.0,10.0,,0000*68",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1580,S,05757.7980,W,172405.00,A,A*6E",
-//     "$GPGGA,172406.00,3455.1640,S,05757.8010,W,1,08,0.9,25.0,M,10.0,M,,*5F",
-//     "$GPRMC,172406.00,A,3455.1640,S,05757.8010,W,60.0,180.0,110726,,,A*66",
-//     "$GNGNS,172406.00,3455.1640,S,05757.8010,W,AA,08,0.9,25.0,10.0,,0000*6B",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1640,S,05757.8010,W,172406.00,A,A*6D",
-//     "$GPRMC,172406.00,A,3455.1500,S,05757.5900,W,60.0,180.0,110726,,,A*00",
-//     "$GPGGA,172407.00,3455.1700,S,05757.8040,W,1,08,0.9,25.0,M,10.0,M,,*5E",
-//     "$GPRMC,172407.00,A,3455.1700,S,05757.8040,W,60.0,180.0,110726,,,A*67",
-//     "$GNGNS,172407.00,3455.1700,S,05757.8040,W,AA,08,0.9,25.0,10.0,,0000*6A",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1700,S,05757.8040,W,172407.00,A,A*6C",
-//     "$GPGGA,172408.00,3455.1760,S,05757.8070,W,1,08,0.9,25.0,M,10.0,M,,*54",
-//     "$GPRMC,172408.00,A,3455.1760,S,05757.8070,W,60.0,180.0,110726,,,A*6D",
-//     "$GNGNS,172408.00,3455.1760,S,05757.8070,W,AA,08,0.9,25.0,10.0,,0000*60",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1760,S,05757.8070,W,172408.00,A,A*66",
-//     "$GPRMC,172408.00,A,3455.1500,S,05757.5900,W,60.0,180.0,110726,,,A*00",
-//     "$GPGGA,172409.00,3455.1820,S,05757.8100,W,1,08,0.9,25.0,M,10.0,M,,*58",
-//     "$GPRMC,172409.00,A,3455.1820,S,05757.8100,W,60.0,180.0,110726,,,A*61",
-//     "$GNGNS,172409.00,3455.1820,S,05757.8100,W,AA,08,0.9,25.0,10.0,,0000*6C",
-//     "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34",
-//     "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
-//     "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
-//     "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
-//     "$GPGLL,3455.1820,S,05757.8100,W,172409.00,A,A*6A",
-// ];
 
 #[cfg(test)]
 mod tests {
@@ -463,6 +331,7 @@ mod tests {
         "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
         "$GPGSV,3,3,10,31,20,270,39,32,35,150,37*70",
     ];
+    const DEMO: &str = include_str!("../examples/demo.nmea");
 
     fn app() -> App {
         let args = Cli::try_parse_from(["nmeagc", "-i"]).unwrap();
@@ -848,5 +717,67 @@ mod tests {
 
         let result = handle.join().expect("worker thread panicked");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn handler_accepts_lf_and_crlf_line_endings() {
+        let input = format!("{GGA}\n{RMC}\r\n");
+        let (sender, receiver) = mpsc::channel();
+        let actor = EventThread::new(sender);
+        let running = Arc::new(AtomicBool::new(true));
+
+        run_nmea_handler(actor, running, io::Cursor::new(input)).unwrap();
+
+        let raw_sentences = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::App(AppEvent::RawNmeaSentence(log)) => Some(log.sentence),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(raw_sentences, [GGA, RMC]);
+    }
+
+    #[test]
+    fn demo_file_exercises_all_satellite_states() {
+        let mut app = app();
+
+        for sentence in DEMO.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let parsed = nmea::parse_str(sentence)
+                .unwrap_or_else(|error| panic!("invalid demo sentence {sentence}: {error}"));
+
+            match parsed {
+                ParseResult::GGA(data) => app.update_from_gga(&data),
+                ParseResult::RMC(data) => app.update_from_rmc(&data),
+                ParseResult::GSA(data) => app.update_from_gsa(&data),
+                ParseResult::GSV(data) => app.update_from_gsv(&data),
+                _ => {}
+            }
+        }
+
+        for gnss in [Gnss::Gps, Gnss::Glonass, Gnss::Galileo, Gnss::Beidou] {
+            assert!(
+                app.sv_data.iter().any(|sv| sv.gnss == gnss),
+                "demo is missing {gnss:?} satellites"
+            );
+        }
+
+        assert!(
+            app.sv_data.iter().any(|sv| sv.signals().is_empty()),
+            "demo is missing a visible satellite"
+        );
+        assert!(
+            app.sv_data.iter().any(|sv| {
+                !sv.signals().is_empty() && sv.signals().iter().all(|signal| !signal.is_used)
+            }),
+            "demo is missing a tracked but unused satellite"
+        );
+        assert!(
+            app.sv_data
+                .iter()
+                .any(|sv| sv.signals().iter().any(|signal| signal.is_used)),
+            "demo is missing a used satellite"
+        );
     }
 }

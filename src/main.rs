@@ -1,19 +1,7 @@
 use clap::Parser;
-
-use crate::app::App;
-use crate::cli::Cli;
-
-pub mod app;
-pub mod cli;
-pub mod event;
-pub mod gnss;
-pub mod logging;
-pub mod nmea;
-pub mod setup;
-pub mod terminal;
-pub mod theme;
-pub mod ui;
-pub mod widgets;
+use nmeagc::app::App;
+use nmeagc::cli::Cli;
+use nmeagc::{logging, terminal};
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;

@@ -5,6 +5,8 @@
 //! ```sh
 //! cargo run --example demo
 //! cargo run --example demo -- path/to/other.nmea
+//! cargo run --example demo -- --replay
+//! cargo run --example demo -- --replay --replay-speed 2.0
 //! ```
 
 use std::ffi::OsString;
@@ -19,15 +21,16 @@ fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     logging::init()?;
 
-    let path = std::env::args_os()
-        .nth(1)
-        .map_or_else(default_data_file, PathBuf::from);
+    let mut user_args = std::env::args_os().skip(1).peekable();
+    let path = user_args
+        .next_if(|arg| !arg.to_string_lossy().starts_with('-'))
+        .unwrap_or_else(|| default_data_file().into_os_string());
 
-    let args = Cli::parse_from([
-        OsString::from("nmeagc-demo"),
-        OsString::from("file"),
-        path.into_os_string(),
-    ]);
+    let args = Cli::parse_from(
+        [OsString::from("nmeagc-demo"), OsString::from("file"), path]
+            .into_iter()
+            .chain(user_args),
+    );
 
     let terminal = terminal::init();
     let result = App::new(args).run(terminal);

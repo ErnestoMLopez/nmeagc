@@ -20,7 +20,7 @@ use strum::{Display, EnumIter, FromRepr};
 use crate::cli::{Cli, DataSource};
 use crate::event::{Event, EventHandler, EventThread, run_tui_handler};
 use crate::gnss::{NavigationData, SvData};
-use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, run_nmea_handler};
+use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, ReplayThrottle, run_nmea_handler};
 use crate::setup::{AppSetup, SetupAction};
 
 /// Maximum amount of NMEA sentences to store and render in the raw data tab
@@ -249,6 +249,14 @@ impl App {
             }
         };
 
+        let replay = match &self.input_source {
+            DataSource::File(config) if config.replay => {
+                info!("Replaying file at {}x speed", config.replay_speed);
+                Some(ReplayThrottle::new(config.replay_speed))
+            }
+            _ => None,
+        };
+
         if let Some(output) = self.output_file.as_ref() {
             let output_file = File::create(output).wrap_err("Error creating output file")?;
             info!("Creating output file: {:?}", output);
@@ -258,7 +266,7 @@ impl App {
         let reader = BufReader::new(input);
 
         self.spawn_worker("NMEA reader", move |actor, running| {
-            run_nmea_handler(actor, running, reader)
+            run_nmea_handler(actor, running, reader, replay)
         });
 
         Ok(())

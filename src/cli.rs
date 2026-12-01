@@ -91,10 +91,41 @@ pub struct SerialConfig {
     pub exclusive: Option<bool>,
 }
 
-#[derive(Args, Debug, Clone, Default)]
+#[derive(Args, Debug, Clone)]
 pub struct FileConfig {
     /// File path
+    #[arg(display_order = 0)]
     pub path: PathBuf,
+
+    /// Replay the file at the rate of its NMEA timestamps
+    #[arg(long, display_order = 1)]
+    pub replay: bool,
+
+    /// Playback speed multiplier for --replay (1.0 is real time)
+    #[arg(long, default_value_t = 1.0, requires = "replay", value_parser = parse_replay_speed, value_name = "SPEED", display_order = 2)]
+    pub replay_speed: f64,
+}
+
+impl Default for FileConfig {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            replay: false,
+            replay_speed: 1.0,
+        }
+    }
+}
+
+fn parse_replay_speed(value: &str) -> Result<f64, String> {
+    let speed = value
+        .parse::<f64>()
+        .map_err(|_| "replay speed must be a number".to_string())?;
+
+    if speed.is_finite() && speed > 0.0 {
+        Ok(speed)
+    } else {
+        Err("replay speed must be a positive finite number".to_string())
+    }
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default)]
@@ -292,8 +323,55 @@ mod tests {
 
         assert!(matches!(
             source,
-            Some(DataSource::File(FileConfig { path })) if path == Path::new("track.nmea")
+            Some(DataSource::File(FileConfig {
+                path,
+                replay: false,
+                replay_speed,
+                ..
+            })) if path == Path::new("track.nmea") && replay_speed == 1.0
         ));
+    }
+
+    #[test]
+    fn parse_file_source_with_replay() {
+        let source = Cli::try_parse_from([
+            "nmeagc",
+            "file",
+            "track.nmea",
+            "--replay",
+            "--replay-speed",
+            "2.5",
+        ])
+        .unwrap()
+        .source;
+
+        assert!(matches!(
+            source,
+            Some(DataSource::File(FileConfig {
+                path,
+                replay: true,
+                replay_speed,
+                ..
+            })) if path == Path::new("track.nmea") && replay_speed == 2.5
+        ));
+    }
+
+    #[test]
+    fn replay_speed_requires_replay() {
+        let result = Cli::try_parse_from(["nmeagc", "file", "track.nmea", "--replay-speed", "2.0"]);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn replay_speed_must_be_positive_and_finite() {
+        for speed in ["0", "-1", "inf", "NaN"] {
+            let speed = format!("--replay-speed={speed}");
+            let result =
+                Cli::try_parse_from(["nmeagc", "file", "track.nmea", "--replay", speed.as_str()]);
+
+            assert!(result.is_err(), "accepted invalid replay speed {speed}");
+        }
     }
 
     #[test]

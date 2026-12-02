@@ -292,28 +292,22 @@ impl ReplayThrottle {
     ///
     /// Returns `false` if the application stopped while waiting.
     fn sleep_delay(&self, delta: Option<Duration>, app_running: &AtomicBool) -> bool {
-        let Some(delta) = delta else {
-            return true;
-        };
-
-        let delay =
-            Duration::try_from_secs_f64(delta.as_secs_f64() / self.speed).unwrap_or_default();
-
         const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
-        let start = Instant::now();
+        let delay = delta.map_or(Duration::ZERO, |d| d.div_f64(self.speed));
+        let finish_time = Instant::now() + delay;
 
         loop {
             if !app_running.load(Ordering::Relaxed) {
                 return false;
             }
 
-            let elapsed = start.elapsed();
-            if elapsed >= delay {
+            let remaining = finish_time.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return true;
             }
 
-            thread::sleep((delay - elapsed).min(CHECK_INTERVAL));
+            thread::sleep(remaining.min(CHECK_INTERVAL));
         }
     }
 }

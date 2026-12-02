@@ -101,7 +101,7 @@ pub struct FileConfig {
     #[arg(long, display_order = 1)]
     pub replay: bool,
 
-    /// Playback speed multiplier for --replay (1.0 is real time)
+    /// Playback speed multiplier for --replay (1.0 is real time, minimum 0.01)
     #[arg(long, default_value_t = 1.0, requires = "replay", value_parser = parse_replay_speed, value_name = "SPEED", display_order = 2)]
     pub replay_speed: f64,
 }
@@ -116,15 +116,23 @@ impl Default for FileConfig {
     }
 }
 
+/// Minimum playback speed.
+///
+/// At this speed, the largest accepted timestamp delta (12 hours) replays in 50 days, keeping
+/// the scaled delay within the range of the sleep clock.
+const MIN_REPLAY_SPEED: f64 = 0.01;
+
 fn parse_replay_speed(value: &str) -> Result<f64, String> {
     let speed = value
         .parse::<f64>()
         .map_err(|_| "replay speed must be a number".to_string())?;
 
-    if speed.is_finite() && speed > 0.0 {
+    if speed.is_finite() && speed >= MIN_REPLAY_SPEED {
         Ok(speed)
     } else {
-        Err("replay speed must be a positive finite number".to_string())
+        Err(format!(
+            "replay speed must be a finite number of at least {MIN_REPLAY_SPEED}"
+        ))
     }
 }
 
@@ -372,6 +380,33 @@ mod tests {
 
             assert!(result.is_err(), "accepted invalid replay speed {speed}");
         }
+    }
+
+    #[test]
+    fn replay_speed_must_be_at_least_the_minimum() {
+        let below = (MIN_REPLAY_SPEED / 2.0).to_string();
+        let result = Cli::try_parse_from([
+            "nmeagc",
+            "file",
+            "track.nmea",
+            "--replay",
+            "--replay-speed",
+            below.as_str(),
+        ]);
+
+        assert!(result.is_err(), "accepted replay speed below the minimum");
+
+        let minimum = MIN_REPLAY_SPEED.to_string();
+        let result = Cli::try_parse_from([
+            "nmeagc",
+            "file",
+            "track.nmea",
+            "--replay",
+            "--replay-speed",
+            minimum.as_str(),
+        ]);
+
+        assert!(result.is_ok(), "rejected the minimum replay speed");
     }
 
     #[test]

@@ -275,9 +275,9 @@ impl ReplayThrottle {
         let time = time?;
         let last = self.last_time.replace(time)?;
 
-        // The NMEA time-of-day rolls over at midnight, so a delta that is negative but less than 12
-        // hours is assumed to be a rollover.
-        const MAX_ROLLOVER: Duration = Duration::from_hours(12);
+        // The NMEA time-of-day rolls over at midnight, so retry a negative delta with one day
+        // added. Deltas above 12 hours, forward or rolled over, are discarded as invalid.
+        const MAX_DELTA: Duration = Duration::from_hours(12);
         const DAY: TimeDelta = TimeDelta::days(1);
 
         let delta = time.signed_duration_since(last);
@@ -286,12 +286,12 @@ impl ReplayThrottle {
             .to_std()
             .ok()
             .or_else(|| (delta + DAY).to_std().ok())
-            .filter(|&d| !d.is_zero() && d <= MAX_ROLLOVER)
+            .filter(|&d| !d.is_zero() && d <= MAX_DELTA)
     }
 
     /// Sleeps for the playback delay corresponding to the timestamp delta.
     ///
-    /// Returns `false` if the application stopped while waiting.
+    /// Returns `ControlFlow::Break` if the application stopped while waiting.
     fn sleep_delay(&self, delta: Option<Duration>, app_running: &AtomicBool) -> ControlFlow<()> {
         const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 

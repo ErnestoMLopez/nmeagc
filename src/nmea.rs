@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -291,7 +292,7 @@ impl ReplayThrottle {
     /// Sleeps for the playback delay corresponding to the timestamp delta.
     ///
     /// Returns `false` if the application stopped while waiting.
-    fn sleep_delay(&self, delta: Option<Duration>, app_running: &AtomicBool) -> bool {
+    fn sleep_delay(&self, delta: Option<Duration>, app_running: &AtomicBool) -> ControlFlow<()> {
         const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
         let delay = delta.map_or(Duration::ZERO, |d| d.div_f64(self.speed));
@@ -299,12 +300,13 @@ impl ReplayThrottle {
 
         loop {
             if !app_running.load(Ordering::Relaxed) {
-                return false;
+                return ControlFlow::Break(());
             }
 
             let remaining = finish_time.saturating_duration_since(Instant::now());
+
             if remaining.is_zero() {
-                return true;
+                return ControlFlow::Continue(());
             }
 
             thread::sleep(remaining.min(CHECK_INTERVAL));
@@ -351,7 +353,7 @@ pub fn run_nmea_handler<R: BufRead>(
                     let timestamp = parsed.as_ref().ok().and_then(sentence_time);
                     let delta = throttle.delta_time(timestamp);
 
-                    if !throttle.sleep_delay(delta, &app_running) {
+                    if throttle.sleep_delay(delta, &app_running).is_break() {
                         return Ok(());
                     }
                 }
@@ -824,7 +826,10 @@ mod tests {
         let running = AtomicBool::new(true);
         let start = Instant::now();
 
-        assert!(throttle.sleep_delay(Some(Duration::from_secs(1)), &running));
+        assert_eq!(
+            throttle.sleep_delay(Some(Duration::from_secs(1)), &running),
+            ControlFlow::Continue(())
+        );
 
         // At 1000x, a one-second delta is replayed in about one millisecond.
         assert!(start.elapsed() < Duration::from_millis(500));
@@ -835,7 +840,10 @@ mod tests {
         let throttle = ReplayThrottle::new(1.0);
         let running = AtomicBool::new(true);
 
-        assert!(throttle.sleep_delay(None, &running));
+        assert_eq!(
+            throttle.sleep_delay(None, &running),
+            ControlFlow::Continue(())
+        );
     }
 
     #[test]
@@ -867,7 +875,10 @@ mod tests {
         let throttle = ReplayThrottle::new(1.0);
         let running = AtomicBool::new(false);
 
-        assert!(!throttle.sleep_delay(Some(Duration::from_secs(60)), &running));
+        assert_eq!(
+            throttle.sleep_delay(Some(Duration::from_secs(60)), &running),
+            ControlFlow::Break(())
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ use clap::builder::Styles;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::replay::MIN_REPLAY_SPEED;
+use crate::replay::parse_replay_speed;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None, disable_help_flag = true, flatten_help = true, arg_required_else_help = true, styles = Styles::default())]
@@ -115,20 +115,6 @@ impl Default for FileConfig {
             replay: false,
             replay_speed: 1.0,
         }
-    }
-}
-
-fn parse_replay_speed(value: &str) -> Result<f64, String> {
-    let speed = value
-        .parse::<f64>()
-        .map_err(|_| "replay speed must be a number".to_string())?;
-
-    if speed.is_finite() && speed >= MIN_REPLAY_SPEED {
-        Ok(speed)
-    } else {
-        Err(format!(
-            "replay speed must be a finite number of at least {MIN_REPLAY_SPEED}"
-        ))
     }
 }
 
@@ -255,6 +241,7 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+    use crate::replay::MIN_REPLAY_SPEED;
 
     #[test]
     fn help_is_printed_without_arguments() {

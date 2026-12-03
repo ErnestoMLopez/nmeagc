@@ -83,6 +83,23 @@ impl<T: ReplayTimestamp> ReplayThrottle<T> {
     }
 }
 
+/// Parses and validates a playback speed.
+///
+/// The speed must be a finite number of at least [`MIN_REPLAY_SPEED`].
+pub fn parse_replay_speed(value: &str) -> Result<f64, String> {
+    let speed = value
+        .parse::<f64>()
+        .map_err(|_| "replay speed must be a number".to_string())?;
+
+    if speed.is_finite() && speed >= MIN_REPLAY_SPEED {
+        Ok(speed)
+    } else {
+        Err(format!(
+            "replay speed must be a finite number of at least {MIN_REPLAY_SPEED}"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;

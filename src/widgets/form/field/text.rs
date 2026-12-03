@@ -36,9 +36,10 @@ impl TextInput {
         }
     }
 
-    /// Sets an initial value for the [`TextInput`].
+    /// Sets an initial value for the [`TextInput`], placing the cursor at its end.
     pub fn with_input(mut self, input: impl Into<String>) -> Self {
         self.input = input.into();
+        self.cursor = self.input.chars().count();
         self
     }
 
@@ -301,15 +302,23 @@ mod tests {
         assert_eq!(input.value(), FieldValue::Text("c".to_string()));
     }
 
-    fn input_with_cursor_at_end(value: &str) -> TextInput {
+    fn input_with_cursor_at_start(value: &str) -> TextInput {
         let mut input = TextInput::new("Path").with_input(value);
-        input.handle_key_event(&KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        input.handle_key_event(&KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
         input
     }
 
     #[test]
+    fn with_input_places_cursor_at_end() {
+        let mut input = TextInput::new("Path").with_input("foo");
+        input.handle_key_event(&KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+
+        assert_eq!(input.value(), FieldValue::Text("foo!".to_string()));
+    }
+
+    #[test]
     fn ctrl_left_jumps_to_previous_word_boundary() {
-        let mut input = input_with_cursor_at_end("foo bar/baz.rs");
+        let mut input = TextInput::new("Path").with_input("foo bar/baz.rs");
 
         let consumed = input.handle_key_event(&KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
 
@@ -328,7 +337,7 @@ mod tests {
 
     #[test]
     fn ctrl_right_jumps_to_next_word_boundary() {
-        let mut input = TextInput::new("Path").with_input("foo bar/baz.rs");
+        let mut input = input_with_cursor_at_start("foo bar/baz.rs");
 
         let consumed =
             input.handle_key_event(&KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));

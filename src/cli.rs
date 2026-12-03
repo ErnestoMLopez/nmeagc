@@ -4,6 +4,8 @@ use clap::builder::Styles;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
+use crate::replay::MIN_REPLAY_SPEED;
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None, disable_help_flag = true, flatten_help = true, arg_required_else_help = true, styles = Styles::default())]
 pub struct Cli {
@@ -115,12 +117,6 @@ impl Default for FileConfig {
         }
     }
 }
-
-/// Minimum playback speed.
-///
-/// At this speed, the largest accepted timestamp delta (12 hours) replays in 50 days, keeping
-/// the scaled delay within the range of the sleep clock.
-const MIN_REPLAY_SPEED: f64 = 0.01;
 
 fn parse_replay_speed(value: &str) -> Result<f64, String> {
     let speed = value

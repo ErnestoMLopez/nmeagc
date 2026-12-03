@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
-use std::ops::ControlFlow;
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use std::{mem, thread};
+use std::time::Duration;
 
 use chrono::{NaiveTime, TimeDelta};
 use color_eyre::Result;
@@ -16,6 +15,7 @@ use nmea::sentences::{GgaData, GllData, GnsData, GsaData, GsvData, RmcData};
 use crate::app::{App, AppEvent};
 use crate::event::{Event, EventThread};
 use crate::gnss::{Gnss, GnssSignal, SolutionType, SvData};
+use crate::replay::{ReplayThrottle, ReplayTimestamp};
 
 /// NMEA messages relevant to the application, already parsed from their raw sentence.
 #[derive(Debug)]
@@ -250,67 +250,20 @@ impl App {
     }
 }
 
-/// Control the speed of a replayed NMEA stream using the timestamps in its sentences.
-#[derive(Debug)]
-pub struct ReplayThrottle {
-    /// Playback speed multiplier.
-    speed: f64,
-    /// Last timestamp used to schedule the stream.
-    last_time: Option<NaiveTime>,
-}
-
-impl ReplayThrottle {
-    /// Creates a throttle that scales timestamp deltas by `speed`.
-    pub fn new(speed: f64) -> Self {
-        Self {
-            speed,
-            last_time: None,
-        }
-    }
-
-    /// Returns the timestamp delta since the previous epoch, if any.
-    ///
-    /// Sentences sharing the same timestamp belong to the same epoch and do not produce a delta.
-    fn delta_time(&mut self, time: Option<NaiveTime>) -> Option<Duration> {
-        let time = time?;
-        let last = self.last_time.replace(time)?;
-
-        // The NMEA time-of-day rolls over at midnight, so retry a negative delta with one day
-        // added. Deltas above 12 hours, forward or rolled over, are discarded as invalid.
+/// NMEA timestamps are time-of-day values, so a backward jump near midnight is interpreted
+/// as a rollover, and gaps above 12 hours are rejected.
+impl ReplayTimestamp for NaiveTime {
+    fn delta_since(self, earlier: Self) -> Option<Duration> {
         const MAX_DELTA: Duration = Duration::from_hours(12);
         const DAY: TimeDelta = TimeDelta::days(1);
 
-        let delta = time.signed_duration_since(last);
+        let delta = self.signed_duration_since(earlier);
 
         delta
             .to_std()
             .ok()
             .or_else(|| (delta + DAY).to_std().ok())
-            .filter(|&d| !d.is_zero() && d <= MAX_DELTA)
-    }
-
-    /// Sleeps for the playback delay corresponding to the timestamp delta.
-    ///
-    /// Returns `ControlFlow::Break` if the application stopped while waiting.
-    fn sleep_delay(&self, delta: Option<Duration>, app_running: &AtomicBool) -> ControlFlow<()> {
-        const CHECK_INTERVAL: Duration = Duration::from_millis(50);
-
-        let delay = delta.map_or(Duration::ZERO, |d| d.div_f64(self.speed));
-        let finish_time = Instant::now() + delay;
-
-        loop {
-            if !app_running.load(Ordering::Relaxed) {
-                return ControlFlow::Break(());
-            }
-
-            let remaining = finish_time.saturating_duration_since(Instant::now());
-
-            if remaining.is_zero() {
-                return ControlFlow::Continue(());
-            }
-
-            thread::sleep(remaining.min(CHECK_INTERVAL));
-        }
+            .filter(|&d| d <= MAX_DELTA)
     }
 }
 
@@ -331,7 +284,7 @@ pub fn run_nmea_handler<R: BufRead>(
     actor: EventThread,
     app_running: Arc<AtomicBool>,
     mut reader: R,
-    mut throttle: Option<ReplayThrottle>,
+    mut throttle: Option<ReplayThrottle<NaiveTime>>,
 ) -> Result<()> {
     let mut line = Vec::new();
 
@@ -402,7 +355,7 @@ fn is_read_timeout(err: &io::Error) -> bool {
 mod tests {
     use std::sync::mpsc;
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use chrono::{NaiveDate, NaiveTime};
     use clap::Parser;
@@ -821,32 +774,6 @@ mod tests {
     }
 
     #[test]
-    fn replay_speed_scales_the_delay() {
-        let throttle = ReplayThrottle::new(1000.0);
-        let running = AtomicBool::new(true);
-        let start = Instant::now();
-
-        assert_eq!(
-            throttle.sleep_delay(Some(Duration::from_secs(1)), &running),
-            ControlFlow::Continue(())
-        );
-
-        // At 1000x, a one-second delta is replayed in about one millisecond.
-        assert!(start.elapsed() < Duration::from_millis(500));
-    }
-
-    #[test]
-    fn replay_delay_ignores_missing_delta() {
-        let throttle = ReplayThrottle::new(1.0);
-        let running = AtomicBool::new(true);
-
-        assert_eq!(
-            throttle.sleep_delay(None, &running),
-            ControlFlow::Continue(())
-        );
-    }
-
-    #[test]
     fn replay_ignores_missing_and_backward_timestamps() {
         let mut throttle = ReplayThrottle::new(1.0);
         throttle.delta_time(Some(time(12, 0, 0)));
@@ -867,17 +794,6 @@ mod tests {
         assert_eq!(
             throttle.delta_time(Some(time(0, 0, 0))),
             Some(Duration::from_secs(1))
-        );
-    }
-
-    #[test]
-    fn replay_delay_stops_when_shutdown_is_requested() {
-        let throttle = ReplayThrottle::new(1.0);
-        let running = AtomicBool::new(false);
-
-        assert_eq!(
-            throttle.sleep_delay(Some(Duration::from_secs(60)), &running),
-            ControlFlow::Break(())
         );
     }
 

@@ -20,7 +20,8 @@ use strum::{Display, EnumIter, FromRepr};
 use crate::cli::{Cli, DataSource};
 use crate::event::{Event, EventHandler, EventThread, run_tui_handler};
 use crate::gnss::{NavigationData, SvData};
-use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, ReplayThrottle, run_nmea_handler};
+use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, run_nmea_handler};
+use crate::replay::ReplayThrottle;
 use crate::setup::{AppSetup, SetupAction};
 
 /// Maximum amount of NMEA sentences to store and render in the raw data tab

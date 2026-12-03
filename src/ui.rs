@@ -389,10 +389,10 @@ mod tests {
     use super::*;
     use crate::cli::Cli;
 
-    fn render_serial_setup(width: u16, height: u16) -> String {
+    fn render_setup(kind: SourceKind, width: u16, height: u16) -> String {
         let args = Cli::try_parse_from(["nmeagc", "-i"]).unwrap();
         let mut app = App::new(args);
-        app.setup.step = SetupStep::SourceConfig(SourceKind::Serial);
+        app.setup.step = SetupStep::SourceConfig(kind);
 
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn serial_setup_fits_in_standard_terminal() {
-        let screen = render_serial_setup(80, 24);
+        let screen = render_setup(SourceKind::Serial, 80, 24);
 
         for text in [
             "Path*:",
@@ -424,6 +424,15 @@ mod tests {
             "Finish",
         ] {
             assert!(screen.contains(text), "missing {text} in serial setup");
+        }
+    }
+
+    #[test]
+    fn file_setup_fits_in_standard_terminal() {
+        let screen = render_setup(SourceKind::File, 80, 24);
+
+        for text in ["Path*:", "Replay", "Replay speed:", "Finish"] {
+            assert!(screen.contains(text), "missing {text} in file setup");
         }
     }
 }

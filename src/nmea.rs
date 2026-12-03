@@ -3,7 +3,9 @@ use std::io::{self, BufRead};
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use chrono::{NaiveTime, TimeDelta};
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
 use log::debug;
@@ -13,6 +15,7 @@ use nmea::sentences::{GgaData, GllData, GnsData, GsaData, GsvData, RmcData};
 use crate::app::{App, AppEvent};
 use crate::event::{Event, EventThread};
 use crate::gnss::{Gnss, GnssSignal, SolutionType, SvData};
+use crate::replay::{ReplayThrottle, ReplayTimestamp};
 
 /// NMEA messages relevant to the application, already parsed from their raw sentence.
 #[derive(Debug)]
@@ -247,6 +250,33 @@ impl App {
     }
 }
 
+/// NMEA timestamps are time-of-day values, so a backward jump near midnight is interpreted
+/// as a rollover, and gaps above 12 hours are rejected.
+impl ReplayTimestamp for NaiveTime {
+    fn delta_since(self, earlier: Self) -> Option<Duration> {
+        const MAX_DELTA: Duration = Duration::from_hours(12);
+        const DAY: TimeDelta = TimeDelta::days(1);
+
+        let delta = self.signed_duration_since(earlier);
+
+        delta
+            .to_std()
+            .ok()
+            .or_else(|| (delta + DAY).to_std().ok())
+            .filter(|&d| d <= MAX_DELTA)
+    }
+}
+
+fn sentence_time(result: &ParseResult) -> Option<NaiveTime> {
+    match result {
+        ParseResult::GGA(data) => data.fix_time,
+        ParseResult::RMC(data) => data.fix_time,
+        ParseResult::GNS(data) => data.fix_time,
+        ParseResult::GLL(data) => data.fix_time,
+        _ => None,
+    }
+}
+
 /// Runs the NMEA event thread.
 ///
 /// This function emits NMEA events.
@@ -254,6 +284,7 @@ pub fn run_nmea_handler<R: BufRead>(
     actor: EventThread,
     app_running: Arc<AtomicBool>,
     mut reader: R,
+    mut throttle: Option<ReplayThrottle<NaiveTime>>,
 ) -> Result<()> {
     let mut line = Vec::new();
 
@@ -270,6 +301,15 @@ pub fn run_nmea_handler<R: BufRead>(
                 let sentence = sentence.trim_end_matches(['\r', '\n']);
 
                 let parsed = nmea::parse_str(sentence);
+
+                if let Some(throttle) = throttle.as_mut() {
+                    let timestamp = parsed.as_ref().ok().and_then(sentence_time);
+                    let delta = throttle.delta_time(timestamp);
+
+                    if throttle.sleep_delay(delta, &app_running).is_break() {
+                        return Ok(());
+                    }
+                }
 
                 let raw_status = match &parsed {
                     Ok(ParseResult::GGA(_))
@@ -317,7 +357,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use chrono::NaiveDate;
+    use chrono::{NaiveDate, NaiveTime};
     use clap::Parser;
 
     use super::*;
@@ -703,6 +743,60 @@ mod tests {
         )));
     }
 
+    fn time(hour: u32, minute: u32, second: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(hour, minute, second).unwrap()
+    }
+
+    #[test]
+    fn replay_starts_without_delay() {
+        let mut throttle = ReplayThrottle::new(1.0);
+
+        assert_eq!(throttle.delta_time(Some(time(12, 0, 0))), None);
+    }
+
+    #[test]
+    fn replay_does_not_delay_sentences_of_the_same_epoch() {
+        let mut throttle = ReplayThrottle::new(1.0);
+        throttle.delta_time(Some(time(12, 0, 0)));
+
+        assert_eq!(throttle.delta_time(Some(time(12, 0, 0))), None);
+    }
+
+    #[test]
+    fn replay_waits_the_timestamp_delta_between_epochs() {
+        let mut throttle = ReplayThrottle::new(1.0);
+        throttle.delta_time(Some(time(12, 0, 0)));
+
+        assert_eq!(
+            throttle.delta_time(Some(time(12, 0, 1))),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn replay_ignores_missing_and_backward_timestamps() {
+        let mut throttle = ReplayThrottle::new(1.0);
+        throttle.delta_time(Some(time(12, 0, 0)));
+
+        assert_eq!(throttle.delta_time(None), None);
+        assert_eq!(throttle.delta_time(Some(time(11, 0, 0))), None);
+        assert_eq!(
+            throttle.delta_time(Some(time(11, 0, 1))),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn replay_handles_midnight_rollover() {
+        let mut throttle = ReplayThrottle::new(1.0);
+        throttle.delta_time(Some(time(23, 59, 59)));
+
+        assert_eq!(
+            throttle.delta_time(Some(time(0, 0, 0))),
+            Some(Duration::from_secs(1))
+        );
+    }
+
     #[test]
     fn handler_exits_after_shutdown_when_reader_times_out() {
         let (sender, _receiver) = mpsc::channel();
@@ -710,7 +804,8 @@ mod tests {
         let running = Arc::new(AtomicBool::new(true));
         let worker_running = Arc::clone(&running);
 
-        let handle = thread::spawn(move || run_nmea_handler(actor, worker_running, TimeoutReader));
+        let handle =
+            thread::spawn(move || run_nmea_handler(actor, worker_running, TimeoutReader, None));
 
         thread::sleep(Duration::from_millis(50));
         running.store(false, Ordering::Relaxed);
@@ -726,7 +821,7 @@ mod tests {
         let actor = EventThread::new(sender);
         let running = Arc::new(AtomicBool::new(true));
 
-        run_nmea_handler(actor, running, io::Cursor::new(input)).unwrap();
+        run_nmea_handler(actor, running, io::Cursor::new(input), None).unwrap();
 
         let raw_sentences = receiver
             .try_iter()
@@ -737,6 +832,33 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(raw_sentences, [GGA, RMC]);
+    }
+
+    #[test]
+    fn handler_replays_sentences_with_a_throttle() {
+        let later_gga = "$GPGGA,092751.000,5321.6802,N,00630.3372,W,1,8,1.03,61.7,M,55.2,M,,*77";
+        let input = format!("{GGA}\n{RMC}\n{later_gga}\n");
+        let (sender, receiver) = mpsc::channel();
+        let actor = EventThread::new(sender);
+        let running = Arc::new(AtomicBool::new(true));
+
+        run_nmea_handler(
+            actor,
+            running,
+            io::Cursor::new(input),
+            Some(ReplayThrottle::new(1000.0)),
+        )
+        .unwrap();
+
+        let raw_sentences = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::App(AppEvent::RawNmeaSentence(log)) => Some(log.sentence),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(raw_sentences, [GGA, RMC, later_gga]);
     }
 
     #[test]

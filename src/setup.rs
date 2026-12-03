@@ -8,6 +8,7 @@ use crate::cli::{
     CliDataBits, CliFlowControl, CliParity, CliStopBits, DataSource, FileConfig, SerialConfig,
     TcpConfig,
 };
+use crate::replay::parse_replay_speed;
 use crate::theme::THEME;
 use crate::widgets::form::field::{CheckboxInput, ChoiceInput, FieldValue, TextInput, Validator};
 use crate::widgets::form::{Form, FormResults, FormState};
@@ -233,6 +234,12 @@ impl AppSetup {
                     .required()
                     .validator(Box::new(PathString)),
             )
+            .field(CheckboxInput::new("Replay"))
+            .field(
+                TextInput::new("Replay speed")
+                    .with_input("1.0")
+                    .validator(Box::new(ReplaySpeed)),
+            )
             .cancel_button("Back")
             .submit_button("Finish")
             .style(THEME.popups)
@@ -375,8 +382,18 @@ impl From<&FormResults> for FileConfig {
     fn from(results: &FormResults) -> Self {
         let mut file_config = FileConfig::default();
         for field_results in results {
-            if let ("Path", FieldValue::Text(v)) = field_results.decompose() {
-                file_config.path = PathBuf::from(v);
+            match field_results.decompose() {
+                ("Path", FieldValue::Text(v)) => {
+                    file_config.path = PathBuf::from(v);
+                }
+                ("Replay", FieldValue::Bool(v)) => {
+                    file_config.replay = *v;
+                }
+                ("Replay speed", FieldValue::Text(v)) => {
+                    file_config.replay_speed =
+                        parse_replay_speed(v).unwrap_or(file_config.replay_speed);
+                }
+                _ => {}
             }
         }
         file_config
@@ -422,6 +439,19 @@ impl Validator for NumericString {
                 .parse::<u64>()
                 .map(|_| ())
                 .map_err(|_| "Value is not a valid number".to_string())
+        }
+    }
+}
+
+struct ReplaySpeed;
+
+impl Validator for ReplaySpeed {
+    fn validate(&self, value: &str) -> Result<(), String> {
+        // An empty value falls back to the default replay speed.
+        if value.is_empty() {
+            Ok(())
+        } else {
+            parse_replay_speed(value).map(|_| ())
         }
     }
 }
@@ -492,6 +522,43 @@ mod tests {
             serial_config_with_flow_control("HW").flow_control,
             CliFlowControl::Hardware
         ));
+    }
+
+    fn file_config_with_replay(replay: bool, speed: &str) -> FileConfig {
+        let results = FormResults::from_results(vec![
+            FieldResult::new("Path", FieldValue::Text("track.nmea".to_string())),
+            FieldResult::new("Replay", FieldValue::Bool(replay)),
+            FieldResult::new("Replay speed", FieldValue::Text(speed.to_string())),
+        ]);
+
+        FileConfig::from(&results)
+    }
+
+    #[test]
+    fn file_config_maps_replay_options() {
+        let config = file_config_with_replay(true, "0.5");
+        assert_eq!(config.path, PathBuf::from("track.nmea"));
+        assert!(config.replay);
+        assert_eq!(config.replay_speed, 0.5);
+
+        let config = file_config_with_replay(false, "2.0");
+        assert!(!config.replay);
+        assert_eq!(config.replay_speed, 2.0);
+    }
+
+    #[test]
+    fn file_config_keeps_default_speed_for_invalid_input() {
+        let config = file_config_with_replay(true, "invalid");
+        assert_eq!(config.replay_speed, FileConfig::default().replay_speed);
+    }
+
+    #[test]
+    fn replay_speed_validator_accepts_empty_and_valid_values() {
+        assert!(ReplaySpeed.validate("").is_ok());
+        assert!(ReplaySpeed.validate("0.01").is_ok());
+        assert!(ReplaySpeed.validate("2.0").is_ok());
+        assert!(ReplaySpeed.validate("0.005").is_err());
+        assert!(ReplaySpeed.validate("invalid").is_err());
     }
 
     fn tcp_config_with_timeout(value: &str) -> TcpConfig {

@@ -8,6 +8,7 @@ pub mod event;
 pub mod gnss;
 pub mod logging;
 pub mod nmea;
+pub mod replay;
 pub mod setup;
 pub mod terminal;
 pub mod theme;

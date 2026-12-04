@@ -48,7 +48,7 @@ pub struct App {
     /// State accumulated while parsing the NMEA sentences.
     pub nmea_parser_data: NmeaParserData,
     /// Raw NMEA data logs.
-    pub raw_data: FixedCircularBuffer<RawNmeaLog, MAX_RAW_NMEA_LOGS>,
+    pub raw_data: Box<FixedCircularBuffer<RawNmeaLog, MAX_RAW_NMEA_LOGS>>,
     /// Selected NMEA data source.
     input_source: DataSource,
     /// Output file to write validated received messages
@@ -72,7 +72,7 @@ impl App {
             nav_data: NavigationData::default(),
             sv_data: Vec::new(),
             nmea_parser_data: NmeaParserData::default(),
-            raw_data: FixedCircularBuffer::<RawNmeaLog, MAX_RAW_NMEA_LOGS>::new(),
+            raw_data: FixedCircularBuffer::<RawNmeaLog, MAX_RAW_NMEA_LOGS>::boxed(),
             input_source: args.source.unwrap_or_default(),
             output_file: args.output,
             output_writer: None,

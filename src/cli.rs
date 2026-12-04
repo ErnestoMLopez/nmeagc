@@ -1,13 +1,34 @@
 use std::path::PathBuf;
 
 use clap::builder::Styles;
+use clap::builder::styling::{Ansi256Color, AnsiColor, Color, Style};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::replay::parse_replay_speed;
 
+const HEADER_COLOR: Color = Color::Ansi256(Ansi256Color(220));
+const LITERAL_COLOR: Color = Color::Ansi256(Ansi256Color(159));
+const PLACEHOLDER_COLOR: Color = Color::Ansi256(Ansi256Color(24));
+const CONTEXT_COLOR: Color = Color::Ansi256(Ansi256Color(242));
+const CONTEXT_VALUE_COLOR: Color = Color::Ansi256(Ansi256Color(112));
+const ERROR_COLOR: Color = Color::Ansi(AnsiColor::Red);
+const VALID_COLOR: Color = Color::Ansi(AnsiColor::Green);
+const INVALID_COLOR: Color = Color::Ansi(AnsiColor::Yellow);
+
+const HELP_STYLE: Styles = Styles::styled()
+    .header(Style::new().fg_color(Some(HEADER_COLOR)).bold().underline())
+    .usage(Style::new().fg_color(Some(HEADER_COLOR)).bold())
+    .literal(Style::new().fg_color(Some(LITERAL_COLOR)))
+    .placeholder(Style::new().fg_color(Some(PLACEHOLDER_COLOR)))
+    .error(Style::new().fg_color(Some(ERROR_COLOR)).bold())
+    .valid(Style::new().fg_color(Some(VALID_COLOR)).bold())
+    .invalid(Style::new().fg_color(Some(INVALID_COLOR)).bold())
+    .context(Style::new().fg_color(Some(CONTEXT_COLOR)))
+    .context_value(Style::new().fg_color(Some(CONTEXT_VALUE_COLOR)));
+
 #[derive(Parser, Debug)]
-#[command(version, about, long_about = None, disable_help_flag = true, flatten_help = true, arg_required_else_help = true, styles = Styles::default())]
+#[command(version, about, long_about = None, disable_help_flag = true, flatten_help = false, arg_required_else_help = true, styles = HELP_STYLE)]
 pub struct Cli {
     /// Execute the client in interactive setup mode
     ///
@@ -103,7 +124,7 @@ pub struct FileConfig {
     #[arg(long, display_order = 1)]
     pub replay: bool,
 
-    /// Playback speed multiplier for --replay (1.0 is real time, minimum 0.01)
+    /// Playback speed multiplier (minimum 0.01)
     #[arg(long, default_value_t = 1.0, requires = "replay", value_parser = parse_replay_speed, value_name = "SPEED", display_order = 2)]
     pub replay_speed: f64,
 }

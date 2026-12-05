@@ -38,7 +38,7 @@ pub struct Cli {
     pub interactive: bool,
 
     /// Specify an output file to which the received NMEA data will be written.
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, display_order = 10)]
     pub output: Option<PathBuf>,
 
     /// Select the source and configuration of the NMEA data.

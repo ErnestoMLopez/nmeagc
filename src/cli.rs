@@ -7,11 +7,11 @@ use serialport::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::replay::parse_replay_speed;
 
-const HEADER_COLOR: Color = Color::Ansi256(Ansi256Color(220));
+const HEADER_COLOR: Color = Color::Ansi256(Ansi256Color(230));
 const LITERAL_COLOR: Color = Color::Ansi256(Ansi256Color(159));
-const PLACEHOLDER_COLOR: Color = Color::Ansi256(Ansi256Color(24));
+const PLACEHOLDER_COLOR: Color = Color::Ansi256(Ansi256Color(25));
 const CONTEXT_COLOR: Color = Color::Ansi256(Ansi256Color(242));
-const CONTEXT_VALUE_COLOR: Color = Color::Ansi256(Ansi256Color(112));
+const CONTEXT_VALUE_COLOR: Color = Color::Ansi256(Ansi256Color(24));
 const ERROR_COLOR: Color = Color::Ansi(AnsiColor::Red);
 const VALID_COLOR: Color = Color::Ansi(AnsiColor::Green);
 const INVALID_COLOR: Color = Color::Ansi(AnsiColor::Yellow);

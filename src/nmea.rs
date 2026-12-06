@@ -141,9 +141,7 @@ impl App {
         let solution_type = gga
             .fix_type
             .map_or(SolutionType::Invalid, SolutionType::from);
-        let svs_used = gga
-            .fix_satellites
-            .map_or(0, |svs| u8::try_from(svs).unwrap_or(u8::MAX));
+        let svs_used = gga.fix_satellites.unwrap_or_default();
 
         self.nav_data.update_solution(solution_type, svs_used);
         self.nav_data.update_time_of_day(gga.fix_time);

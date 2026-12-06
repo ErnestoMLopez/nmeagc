@@ -251,11 +251,7 @@ pub struct NavigationData {
     /// Geoid-ellipsoid separation [m]
     pub geoid_separation: Option<f64>,
     /// Satellites used for the navigation solution.
-    pub svs_used: u8,
-    /// Age of differential data.
-    pub differential_data_age: Option<f64>,
-    /// Differential reference station ID.
-    pub differential_ref_station_id: Option<u16>,
+    pub svs_used: u32,
 }
 
 impl Default for NavigationData {
@@ -268,15 +264,14 @@ impl Default for NavigationData {
             altitude: None,
             geoid_separation: None,
             svs_used: 0,
-            differential_data_age: None,
-            differential_ref_station_id: None,
         }
     }
 }
 
+// Update methods from parsed NMEA messages
 impl NavigationData {
     /// Updates the solution type and the number of satellites used.
-    pub fn update_solution(&mut self, solution_type: SolutionType, svs_used: u8) {
+    pub fn update_solution(&mut self, solution_type: SolutionType, svs_used: u32) {
         self.solution_type = solution_type;
         self.svs_used = svs_used;
     }

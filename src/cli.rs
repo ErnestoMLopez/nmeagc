@@ -46,7 +46,7 @@ pub struct Cli {
     pub source: Option<DataSource>,
 
     /// Show this help message
-    #[arg(short = 'H', long, action = ArgAction::Help)]
+    #[arg(short = 'H', long, action = ArgAction::Help, display_order = 20)]
     help: Option<bool>,
 }
 

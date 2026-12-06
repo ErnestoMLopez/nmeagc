@@ -10,7 +10,8 @@ use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
 use log::debug;
 use nmea::ParseResult;
-use nmea::sentences::{GgaData, GllData, GnsData, GsaData, GsvData, RmcData};
+use nmea::sentences::gns::NavigationStatus;
+use nmea::sentences::{FixType, GgaData, GllData, GnsData, GsaData, GsvData, RmcData};
 
 use crate::app::{App, AppEvent};
 use crate::event::{Event, EventThread};
@@ -162,6 +163,20 @@ impl App {
         self.nav_data.update_position(rmc.lat, rmc.lon);
     }
 
+    pub fn update_from_gns(&mut self, gns: &GnsData) {
+        let solution_type = match gns.nav_status {
+            Some(NavigationStatus::NotValidForNavigation) => SolutionType::Invalid,
+            _ => FixType::from(gns.faa_modes).into(),
+        };
+        let svs_used = gns.nsattelites as u32;
+
+        self.nav_data.update_solution(solution_type, svs_used);
+        self.nav_data.update_time_of_day(gns.fix_time);
+        self.nav_data.update_position(gns.lat, gns.lon);
+        self.nav_data
+            .update_altitude(gns.alt.map(f64::from), gns.geoid_separation.map(f64::from));
+    }
+
     pub fn update_from_gsv(&mut self, gsv: &GsvData) {
         let gnss: Gnss = gsv.gnss_type.into();
         let gsv_assembler = self
@@ -174,6 +189,28 @@ impl App {
 
         if let Some(gsv_block) = gsv_assembler.try_assemble() {
             self.update_sv_data(gnss, &gsv_block);
+        }
+    }
+
+    pub fn update_from_gll(&mut self, gll: &GllData) {
+        // GLL sentences are less informative than other similar sentences. If it does not carry a
+        // valid set of data we don't update anything setted by other sentences. If it has valid
+        // data we update the solution data, but the solution status is updated only if we don't
+        // have nothing previously valid (which would be the case of a receiver startup or a GLL
+        // only stream).
+        if !gll.valid || gll.latitude.is_none() || gll.longitude.is_none() {
+            return;
+        }
+
+        self.nav_data.update_time_of_day(gll.fix_time);
+        self.nav_data.update_position(gll.latitude, gll.longitude);
+
+        if self.nav_data.solution_type == SolutionType::Invalid {
+            let solution_type = gll
+                .faa_mode
+                .map_or(SolutionType::Sps2D, |mode| FixType::from(mode).into());
+            self.nav_data
+                .update_solution(solution_type, self.nav_data.svs_used);
         }
     }
 
@@ -313,10 +350,10 @@ pub fn run_nmea_handler<R: BufRead>(
                     Ok(ParseResult::GGA(_))
                     | Ok(ParseResult::RMC(_))
                     | Ok(ParseResult::GSA(_))
-                    | Ok(ParseResult::GSV(_)) => RawNmeaStatus::Gnss,
-                    Ok(ParseResult::GNS(_)) | Ok(ParseResult::GLL(_)) | Ok(ParseResult::GST(_)) => {
-                        RawNmeaStatus::Unimplemented
-                    }
+                    | Ok(ParseResult::GSV(_))
+                    | Ok(ParseResult::GNS(_))
+                    | Ok(ParseResult::GLL(_)) => RawNmeaStatus::Gnss,
+                    Ok(ParseResult::GST(_)) => RawNmeaStatus::Unimplemented,
                     Ok(_) => RawNmeaStatus::Other,
                     Err(_) => RawNmeaStatus::Error,
                 };
@@ -364,6 +401,14 @@ mod tests {
     const RMC: &str = "$GPRMC,092750.000,A,5321.6802,N,00630.3372,W,0.02,31.66,280511,,,A*43";
     const GGA: &str = "$GPGGA,092750.000,5321.6802,N,00630.3372,W,1,8,1.03,61.7,M,55.2,M,,*76";
     const GSA: &str = "$GPGSA,A,3,02,05,09,12,17,19,23,28,,,,,1.5,0.9,1.2*34";
+    const GNS: &str =
+        "$GPGNS,224749.00,3333.4268304,N,11153.3538273,W,D,19,0.6,406.110,-26.294,6.0,0138,S,*46";
+    const GNS_INVALID_STATUS: &str =
+        "$GNGNS,224749.00,3333.4268304,N,11153.3538273,W,A,19,0.6,406.110,-26.294,6.0,0138,V,*58";
+    const GLL: &str = "$GPGLL,5107.0013414,N,11402.3279144,W,205412.00,A,A*73";
+    const GLL_DIFFERENTIAL: &str = "$GNGLL,5107.0013414,N,11402.3279144,W,205412.00,A,D*68";
+    const INVALID_GLL: &str = "$GNGLL,,,,,181604.00,V,N*5E";
+    const VALID_GLL_WITHOUT_POSITION: &str = "$GNGLL,,,,,181604.00,A,N*49";
     const GSV_CYCLE: [&str; 3] = [
         "$GPGSV,3,1,10,2,45,120,45,5,30,250,40,9,60,300,42,12,15,180,35*4C",
         "$GPGSV,3,2,10,17,25,45,38,19,50,210,44,23,10,315,30,28,40,90,41*7A",
@@ -394,6 +439,20 @@ mod tests {
         match nmea::parse_str(sentence).unwrap() {
             ParseResult::GSA(data) => data,
             _ => unreachable!("expected a GSA sentence"),
+        }
+    }
+
+    fn gns(sentence: &str) -> GnsData {
+        match nmea::parse_str(sentence).unwrap() {
+            ParseResult::GNS(data) => data,
+            _ => unreachable!("expected a GNS sentence"),
+        }
+    }
+
+    fn gll(sentence: &str) -> GllData {
+        match nmea::parse_str(sentence).unwrap() {
+            ParseResult::GLL(data) => data,
+            _ => unreachable!("expected a GLL sentence"),
         }
     }
 
@@ -437,6 +496,122 @@ mod tests {
             .and_utc();
 
         assert_eq!(app.nav_data.time, Some(expected));
+    }
+
+    #[test]
+    fn gns_updates_navigation_data() {
+        let mut app = app();
+
+        app.update_from_rmc(&rmc(RMC));
+        app.update_from_gns(&gns(GNS));
+
+        let latitude = app.nav_data.latitude.unwrap();
+        let longitude = app.nav_data.longitude.unwrap();
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Differential);
+        assert_eq!(app.nav_data.svs_used, 19);
+        assert!((latitude - 33.55711384).abs() < 1e-9);
+        assert!((longitude - -111.889230455).abs() < 1e-9);
+        assert_eq!(app.nav_data.altitude, Some(f64::from(406.11_f32)));
+        assert_eq!(app.nav_data.geoid_separation, Some(f64::from(-26.294_f32)));
+
+        let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
+            .unwrap()
+            .and_hms_opt(22, 47, 49)
+            .unwrap()
+            .and_utc();
+        assert_eq!(app.nav_data.time, Some(expected));
+    }
+
+    #[test]
+    fn gll_updates_position_and_time() {
+        let mut app = app();
+
+        app.update_from_rmc(&rmc(RMC));
+        app.update_from_gll(&gll(GLL));
+
+        let latitude = app.nav_data.latitude.unwrap();
+        let longitude = app.nav_data.longitude.unwrap();
+
+        // The shared FaaMode -> FixType conversion maps an autonomous GLL to FixType::Gps,
+        // which in turn maps to Sps3D.
+        assert_eq!(app.nav_data.solution_type, SolutionType::Sps3D);
+        assert_eq!(app.nav_data.svs_used, 0);
+        assert!((latitude - 51.116689023333336).abs() < 1e-9);
+        assert!((longitude - -114.03879857333334).abs() < 1e-9);
+
+        let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
+            .unwrap()
+            .and_hms_opt(20, 54, 12)
+            .unwrap()
+            .and_utc();
+        assert_eq!(app.nav_data.time, Some(expected));
+    }
+
+    #[test]
+    fn gll_mode_indicator_sets_the_solution_type() {
+        let mut app = app();
+
+        app.update_from_gll(&gll(GLL_DIFFERENTIAL));
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Differential);
+    }
+
+    #[test]
+    fn valid_gll_keeps_a_richer_solution_type() {
+        let mut app = app();
+
+        app.update_from_gga(&gga(GGA));
+        app.update_from_gll(&gll(GLL));
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Sps3D);
+        assert_eq!(app.nav_data.svs_used, 8);
+    }
+
+    #[test]
+    fn invalid_gll_keeps_the_previous_solution() {
+        let mut app = app();
+
+        app.update_from_rmc(&rmc(RMC));
+        app.update_from_gga(&gga(GGA));
+        app.update_from_gll(&gll(INVALID_GLL));
+
+        // An invalid GLL only updates the time; it must not erase a richer solution.
+        let latitude = app.nav_data.latitude.unwrap();
+        let longitude = app.nav_data.longitude.unwrap();
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Sps3D);
+        assert_eq!(app.nav_data.svs_used, 8);
+        assert!((latitude - 53.3613366667).abs() < 1e-9);
+        assert!((longitude - -6.50562).abs() < 1e-9);
+        assert_eq!(app.nav_data.altitude, Some(f64::from(61.7_f32)));
+
+        let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
+            .unwrap()
+            .and_hms_opt(18, 16, 4)
+            .unwrap()
+            .and_utc();
+        assert_eq!(app.nav_data.time, Some(expected));
+    }
+
+    #[test]
+    fn valid_gll_without_position_does_not_promote_the_solution() {
+        let mut app = app();
+
+        app.update_from_gll(&gll(VALID_GLL_WITHOUT_POSITION));
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Invalid);
+        assert_eq!(app.nav_data.latitude, None);
+        assert_eq!(app.nav_data.longitude, None);
+    }
+
+    #[test]
+    fn gns_nav_status_not_valid_invalidates_the_solution() {
+        let mut app = app();
+
+        app.update_from_gns(&gns(GNS_INVALID_STATUS));
+
+        assert_eq!(app.nav_data.solution_type, SolutionType::Invalid);
     }
 
     #[test]

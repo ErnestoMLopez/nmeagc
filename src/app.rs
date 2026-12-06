@@ -185,10 +185,10 @@ impl App {
         match nmea_msg {
             NmeaGnssMessage::Gga(gga) => self.update_from_gga(gga),
             NmeaGnssMessage::Rmc(rmc) => self.update_from_rmc(rmc),
-            NmeaGnssMessage::Gns(_) => {}
+            NmeaGnssMessage::Gns(gns) => self.update_from_gns(gns),
             NmeaGnssMessage::Gsa(gsa) => self.update_from_gsa(gsa),
             NmeaGnssMessage::Gsv(gsv) => self.update_from_gsv(gsv),
-            NmeaGnssMessage::Gll(_) => {}
+            NmeaGnssMessage::Gll(gll) => self.update_from_gll(gll),
         }
         Ok(())
     }

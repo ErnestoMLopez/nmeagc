@@ -122,6 +122,12 @@ impl<'a> PositionPlot<'a> {
     }
 }
 
+impl Default for PositionPlot<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<'a> Widget for PositionPlot<'a> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let widget_area = self.block.inner_if_some(area);

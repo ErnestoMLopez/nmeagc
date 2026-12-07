@@ -498,21 +498,21 @@ mod tests {
     }
 
     #[test]
-    fn samples_for_span_uses_the_minimum_interval() {
+    fn span_samples_uses_the_minimum_interval() {
         let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
 
         assert_eq!(nav_history.span_samples(Duration::from_secs(100)), 101);
     }
 
     #[test]
-    fn samples_for_span_rounds_up() {
+    fn span_samples_rounds_up() {
         let nav_history = NavigationHistory::<3>::new(Duration::from_millis(400));
 
         assert_eq!(nav_history.span_samples(Duration::from_secs(1)), 4);
     }
 
     #[test]
-    fn samples_for_span_always_includes_a_sample() {
+    fn span_samples_always_includes_a_sample() {
         let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
 
         assert_eq!(nav_history.span_samples(Duration::ZERO), 1);

@@ -576,7 +576,7 @@ mod tests {
         app.update_from_gga(&gga(GGA));
         app.update_from_gll(&gll(INVALID_GLL));
 
-        // An invalid GLL only updates the time; it must not erase a richer solution.
+        // An invalid GLL must not update the time or erase a richer solution.
         let latitude = app.nav_data.latitude.unwrap();
         let longitude = app.nav_data.longitude.unwrap();
 
@@ -588,7 +588,7 @@ mod tests {
 
         let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
             .unwrap()
-            .and_hms_opt(18, 16, 4)
+            .and_hms_opt(9, 27, 50)
             .unwrap()
             .and_utc();
         assert_eq!(app.nav_data.time, Some(expected));

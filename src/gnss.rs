@@ -403,6 +403,15 @@ impl<const N: usize> NavigationHistory<N> {
             .filter_map(|(&x, &y)| Some(x).zip(y))
             .collect()
     }
+
+    /// Returns how many history samples are needed to cover the given time span at the configured
+    /// minimum interval, including one sample at or before the start of the span.
+    pub fn span_samples(&self, span: Duration) -> usize {
+        let interval = self.min_interval.to_std().unwrap_or_default();
+        let count = (span.as_secs_f64() / interval.as_secs_f64()).ceil() as usize;
+
+        count.saturating_add(1)
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +495,27 @@ mod tests {
         sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), None, Some(true));
 
         assert!(sv.signals().is_empty());
+    }
+
+    #[test]
+    fn samples_for_span_uses_the_minimum_interval() {
+        let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
+
+        assert_eq!(nav_history.span_samples(Duration::from_secs(100)), 101);
+    }
+
+    #[test]
+    fn samples_for_span_rounds_up() {
+        let nav_history = NavigationHistory::<3>::new(Duration::from_millis(400));
+
+        assert_eq!(nav_history.span_samples(Duration::from_secs(1)), 4);
+    }
+
+    #[test]
+    fn samples_for_span_always_includes_a_sample() {
+        let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
+
+        assert_eq!(nav_history.span_samples(Duration::ZERO), 1);
     }
 
     #[test]

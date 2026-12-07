@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use clap::{crate_name, crate_version};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, HorizontalAlignment, Layout, Margin, Offset, Rect};
@@ -15,6 +17,9 @@ use crate::theme::THEME;
 use crate::widgets::position_plot::PositionPlot;
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
+
+/// Placeholder visible time span for the position plots until the view state is owned by [`App`].
+const POSITION_PLOT_SPAN: Duration = Duration::from_secs(100);
 
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
@@ -368,9 +373,10 @@ impl<'a> From<&App> for SignalsMonitor<'a> {
 
 impl<'a> From<&App> for PositionPlot<'a> {
     fn from(app: &App) -> Self {
-        let lat_history = app.nav_history.latitude_history(100);
-        let lon_history = app.nav_history.longitude_history(100);
-        let alt_history = app.nav_history.altitude_history(100);
+        let sample_count = app.nav_history.span_samples(POSITION_PLOT_SPAN);
+        let lat_history = app.nav_history.latitude_history(sample_count);
+        let lon_history = app.nav_history.longitude_history(sample_count);
+        let alt_history = app.nav_history.altitude_history(sample_count);
 
         PositionPlot::new()
             .with_latitude_plot(lat_history)

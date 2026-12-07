@@ -77,9 +77,7 @@ impl<'a> PositionPlot<'a> {
         ]
     }
 
-    fn series_chart<'b>(&self, series: Series<'b>) -> Option<Chart<'b>> {
-        let bounds = PlotBounds::from_points(series.data)?.padded(1.0, series.min_y_pad);
-
+    fn series_chart<'b>(&self, series: Series<'b>, bounds: PlotBounds) -> Chart<'b> {
         let dataset = Dataset::default()
             .data(series.data)
             .marker(Marker::Braille)
@@ -103,12 +101,10 @@ impl<'a> PositionPlot<'a> {
                 format!("{:.*}", series.y_decimals, bounds.y_max),
             ]);
 
-        Some(
-            Chart::new(vec![dataset])
-                .x_axis(x_axis)
-                .y_axis(y_axis)
-                .style(self.style),
-        )
+        Chart::new(vec![dataset])
+            .x_axis(x_axis)
+            .y_axis(y_axis)
+            .style(self.style)
     }
 
     fn render_placeholder(&self, area: Rect, buf: &mut Buffer, text: &str) {
@@ -136,15 +132,15 @@ impl<'a> Widget for PositionPlot<'a> {
         let areas: [Rect; 3] = widget_area.layout(&layout);
         let series = self.series();
 
-        if series.iter().all(|series| series.data.is_empty()) {
+        let Some(x_bounds) = PlotBounds::x_bounds(&series) else {
             self.render_placeholder(widget_area, buf, "Waiting for position data...");
             return;
-        }
+        };
 
         for (area, series) in areas.into_iter().zip(series) {
             let name = series.name;
-            match self.series_chart(series) {
-                Some(chart) => chart.render(area, buf),
+            match PlotBounds::for_series(&series, x_bounds) {
+                Some(bounds) => self.series_chart(series, bounds).render(area, buf),
                 None => self.render_placeholder(area, buf, &format!("No {name} data")),
             }
         }
@@ -168,6 +164,19 @@ struct PlotBounds {
 }
 
 impl PlotBounds {
+    /// Builds the complete bounds for a single series: the shared x range plus its padded y range.
+    fn for_series(series: &Series<'_>, x_bounds: [f64; 2]) -> Option<Self> {
+        let bounds = Self::from_points(series.data)?;
+        let [y_min, y_max] = bounds.y_bounds(series.min_y_pad);
+
+        Some(Self {
+            x_min: x_bounds[0],
+            x_max: x_bounds[1],
+            y_min,
+            y_max,
+        })
+    }
+
     fn from_points(points: &[(f64, f64)]) -> Option<Self> {
         let (&(x, y), rest) = points.split_first()?;
         let mut bounds = Self {
@@ -187,22 +196,31 @@ impl PlotBounds {
         Some(bounds)
     }
 
-    /// Pads the y range at lower and upper bounds, and keeps the x range at the data limits,
-    /// expanding it to a minumum range to allow good visualization of single point datasets
-    fn padded(self, min_x_span: f64, min_y_pad: f64) -> Self {
-        let (x_min, x_max) = if self.x_min < self.x_max {
-            (self.x_min, self.x_max)
-        } else {
-            (self.x_min, self.x_min + min_x_span)
-        };
-        let y_pad = ((self.y_max - self.y_min) * 0.05).max(min_y_pad);
+    /// Returns the time span shared by all series, expanded to the right when it would otherwise
+    /// be degenerate.
+    fn x_bounds(series: &[Series<'_>]) -> Option<[f64; 2]> {
+        let mut xs = series
+            .iter()
+            .flat_map(|series| series.data.iter().map(|&(x, _)| x));
+        let first = xs.next()?;
+        let (mut min, mut max) = (first, first);
 
-        Self {
-            x_min,
-            x_max,
-            y_min: self.y_min - y_pad,
-            y_max: self.y_max + y_pad,
+        for x in xs {
+            min = min.min(x);
+            max = max.max(x);
         }
+
+        if min < max {
+            Some([min, max])
+        } else {
+            Some([min, min + 1.0])
+        }
+    }
+
+    /// Pads the y range so that a constant or single-valued series remains visible.
+    fn y_bounds(self, min_y_pad: f64) -> [f64; 2] {
+        let y_pad = ((self.y_max - self.y_min) * 0.05).max(min_y_pad);
+        [self.y_min - y_pad, self.y_max + y_pad]
     }
 }
 
@@ -223,43 +241,78 @@ mod tests {
         assert_eq!(bounds.y_max, 53.1);
     }
 
+    fn series(data: &[(f64, f64)]) -> Series<'_> {
+        Series {
+            data,
+            name: "",
+            y_title: "",
+            y_decimals: 1,
+            min_y_pad: 1.0,
+        }
+    }
+
     #[test]
     fn empty_points_have_no_bounds() {
         assert!(PlotBounds::from_points(&[]).is_none());
+        assert!(PlotBounds::x_bounds(&[]).is_none());
     }
 
     #[test]
-    fn padding_keeps_a_single_point_visible() {
-        let bounds = PlotBounds::from_points(&[(5.0, 53.0)])
-            .unwrap()
-            .padded(1.0, 1e-6);
+    fn y_bounds_keep_a_single_point_visible() {
+        let bounds = PlotBounds::from_points(&[(5.0, 53.0)]).unwrap();
+        let [min, max] = bounds.y_bounds(1e-6);
 
-        assert_eq!(bounds.x_min, 5.0);
-        assert_eq!(bounds.x_max, 6.0);
-        assert!(bounds.y_min < 53.0);
-        assert!(bounds.y_max > 53.0);
+        assert!(min < 53.0);
+        assert!(max > 53.0);
     }
 
     #[test]
-    fn x_bounds_are_not_padded() {
-        let bounds = PlotBounds::from_points(&[(10.0, 53.0), (20.0, 53.1)])
-            .unwrap()
-            .padded(1.0, 1e-6);
+    fn y_bounds_are_padded() {
+        let bounds = PlotBounds::from_points(&[(10.0, 53.0), (20.0, 53.1)]).unwrap();
+        let [min, max] = bounds.y_bounds(1e-6);
 
-        assert_eq!(bounds.x_min, 10.0);
-        assert_eq!(bounds.x_max, 20.0);
+        assert!(min < 53.0);
+        assert!(max > 53.1);
+    }
+
+    #[test]
+    fn shared_x_bounds_cover_all_series() {
+        let latitude = [(0.0, 53.0), (100.0, 53.1)];
+        let altitude = [(50.0, 60.0), (80.0, 60.1)];
+        let series = [series(&latitude), series(&altitude)];
+
+        assert_eq!(PlotBounds::x_bounds(&series), Some([0.0, 100.0]));
+    }
+
+    #[test]
+    fn shared_x_bounds_keep_a_single_point_visible() {
+        let latitude = [(5.0, 53.0)];
+        let series = [series(&latitude)];
+
+        assert_eq!(PlotBounds::x_bounds(&series), Some([5.0, 6.0]));
+    }
+
+    #[test]
+    fn shared_x_bounds_are_not_padded() {
+        let latitude = [(0.0, 53.0), (1.0, 53.1)];
+        let series = [series(&latitude)];
+
+        assert_eq!(PlotBounds::x_bounds(&series), Some([0.0, 1.0]));
+    }
+
+    #[test]
+    fn series_bounds_use_the_shared_x_range_and_padded_y_range() {
+        let latitude = [(50.0, 53.0), (60.0, 53.1)];
+        let bounds = PlotBounds::for_series(&series(&latitude), [0.0, 100.0]).unwrap();
+
+        assert_eq!((bounds.x_min, bounds.x_max), (0.0, 100.0));
         assert!(bounds.y_min < 53.0);
         assert!(bounds.y_max > 53.1);
     }
 
     #[test]
-    fn first_sample_starts_at_the_left_edge() {
-        let bounds = PlotBounds::from_points(&[(0.0, 53.0), (1.0, 53.1)])
-            .unwrap()
-            .padded(1.0, 1e-6);
-
-        assert_eq!(bounds.x_min, 0.0);
-        assert_eq!(bounds.x_max, 1.0);
+    fn empty_series_have_no_bounds() {
+        assert!(PlotBounds::for_series(&series(&[]), [0.0, 1.0]).is_none());
     }
 
     #[test]

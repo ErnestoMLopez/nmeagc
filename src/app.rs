@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use circular_buffer::FixedCircularBuffer;
 use color_eyre::Result;
@@ -19,13 +20,19 @@ use strum::{Display, EnumIter, FromRepr};
 
 use crate::cli::{Cli, DataSource};
 use crate::event::{Event, EventHandler, EventThread, run_tui_handler};
-use crate::gnss::{NavigationData, SvData};
+use crate::gnss::{NavigationData, NavigationHistory, SvData};
 use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, run_nmea_handler};
 use crate::replay::ReplayThrottle;
 use crate::setup::{AppSetup, SetupAction};
 
 /// Maximum amount of NMEA sentences to store and render in the raw data tab
 const MAX_RAW_NMEA_LOGS: usize = 1000;
+
+/// Maximum amount of navigation history entries to store for the graphics UI
+const MAX_NAV_HISTORY: usize = 24 * 60 * 60;
+
+/// Minimum time between navigation history entries
+const MIN_NAV_HISTORY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Application.
 pub struct App {
@@ -43,6 +50,8 @@ pub struct App {
     pub tab: AppTab,
     /// Last navigation solution available.
     pub nav_data: NavigationData,
+    /// Navigation history.
+    pub nav_history: NavigationHistory<MAX_NAV_HISTORY>,
     /// GNSS data table.
     pub sv_data: Vec<SvData>,
     /// State accumulated while parsing the NMEA sentences.
@@ -70,9 +79,10 @@ impl App {
             event_handler: EventHandler::new(),
             tab: AppTab::default(),
             nav_data: NavigationData::default(),
+            nav_history: NavigationHistory::new(MIN_NAV_HISTORY_INTERVAL),
             sv_data: Vec::new(),
             nmea_parser_data: NmeaParserData::default(),
-            raw_data: FixedCircularBuffer::<RawNmeaLog, MAX_RAW_NMEA_LOGS>::boxed(),
+            raw_data: FixedCircularBuffer::boxed(),
             input_source: args.source.unwrap_or_default(),
             output_file: args.output,
             output_writer: None,

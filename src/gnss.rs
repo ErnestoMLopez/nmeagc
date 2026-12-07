@@ -1,4 +1,7 @@
-use chrono::{DateTime, NaiveTime, Utc};
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+use circular_buffer::FixedCircularBuffer;
 use strum::{EnumIter, IntoStaticStr};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter)]
@@ -302,6 +305,69 @@ impl NavigationData {
     pub fn update_altitude(&mut self, altitude: Option<f64>, geoid_separation: Option<f64>) {
         self.altitude = altitude;
         self.geoid_separation = geoid_separation;
+    }
+}
+
+pub struct NavigationHistory<const N: usize> {
+    /// UTC date and time of the navigation solution.
+    time: Box<FixedCircularBuffer<DateTime<Utc>, N>>,
+    /// Elapsed time in seconds since the start of the navigation history.
+    elapsed: Box<FixedCircularBuffer<f64, N>>,
+    /// Geodetic latitude (°)
+    latitude: Box<FixedCircularBuffer<f64, N>>,
+    /// Geodetic longitude (°)
+    longitude: Box<FixedCircularBuffer<f64, N>>,
+    /// Mean-Sea-Level altitude (m)
+    altitude: Box<FixedCircularBuffer<Option<f64>, N>>,
+    /// Minimum time between recorded entries.
+    min_interval: TimeDelta,
+}
+
+pub struct NavigationHistoryEntry {
+    /// UTC date and time of the navigation solution.
+    pub time: DateTime<Utc>,
+    /// Geodetic latitude (°)
+    pub latitude: f64,
+    /// Geodetic longitude (°)
+    pub longitude: f64,
+    /// Mean-Sea-Level altitude (m)
+    pub altitude: Option<f64>,
+}
+
+impl<const N: usize> NavigationHistory<N> {
+    /// Constructs a new instance of [`NavigationHistory`] with the given minimum interval between
+    /// entries.
+    pub fn new(min_interval: Duration) -> Self {
+        Self {
+            time: FixedCircularBuffer::<DateTime<Utc>, N>::boxed(),
+            elapsed: FixedCircularBuffer::<f64, N>::boxed(),
+            latitude: FixedCircularBuffer::<f64, N>::boxed(),
+            longitude: FixedCircularBuffer::<f64, N>::boxed(),
+            altitude: FixedCircularBuffer::<Option<f64>, N>::boxed(),
+            min_interval: TimeDelta::from_std(min_interval).unwrap_or(TimeDelta::seconds(1)),
+        }
+    }
+
+    /// Adds a new navigation solution to the history if it is at least the configured minimum
+    /// interval after the last recorded entry.
+    pub fn add_entry(&mut self, entry: NavigationHistoryEntry) {
+        let delta = self
+            .time
+            .back()
+            .map(|time| entry.time.signed_duration_since(time));
+
+        if delta.is_some_and(|delta| delta < self.min_interval) {
+            return;
+        }
+
+        let elapsed_time = self.elapsed.back().copied().unwrap_or_default()
+            + delta.map_or(0.0, |delta| delta.num_milliseconds() as f64 / 1_000.0);
+
+        self.elapsed.push_back(elapsed_time);
+        self.time.push_back(entry.time);
+        self.latitude.push_back(entry.latitude);
+        self.longitude.push_back(entry.longitude);
+        self.altitude.push_back(entry.altitude);
     }
 }
 

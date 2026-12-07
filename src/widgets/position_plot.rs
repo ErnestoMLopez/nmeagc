@@ -187,13 +187,19 @@ impl PlotBounds {
         Some(bounds)
     }
 
-    fn padded(self, min_x_pad: f64, min_y_pad: f64) -> Self {
-        let x_pad = ((self.x_max - self.x_min) * 0.05).max(min_x_pad);
+    /// Pads the y range at lower and upper bounds, and keeps the x range at the data limits,
+    /// expanding it to a minumum range to allow good visualization of single point datasets
+    fn padded(self, min_x_span: f64, min_y_pad: f64) -> Self {
+        let (x_min, x_max) = if self.x_min < self.x_max {
+            (self.x_min, self.x_max)
+        } else {
+            (self.x_min, self.x_min + min_x_span)
+        };
         let y_pad = ((self.y_max - self.y_min) * 0.05).max(min_y_pad);
 
         Self {
-            x_min: self.x_min - x_pad,
-            x_max: self.x_max + x_pad,
+            x_min,
+            x_max,
             y_min: self.y_min - y_pad,
             y_max: self.y_max + y_pad,
         }
@@ -228,22 +234,32 @@ mod tests {
             .unwrap()
             .padded(1.0, 1e-6);
 
-        assert!(bounds.x_min < 5.0);
-        assert!(bounds.x_max > 5.0);
+        assert_eq!(bounds.x_min, 5.0);
+        assert_eq!(bounds.x_max, 6.0);
         assert!(bounds.y_min < 53.0);
         assert!(bounds.y_max > 53.0);
     }
 
     #[test]
-    fn padding_adds_a_margin_around_the_data() {
+    fn x_bounds_are_not_padded() {
         let bounds = PlotBounds::from_points(&[(10.0, 53.0), (20.0, 53.1)])
             .unwrap()
             .padded(1.0, 1e-6);
 
-        assert!(bounds.x_min < 10.0);
-        assert!(bounds.x_max > 20.0);
+        assert_eq!(bounds.x_min, 10.0);
+        assert_eq!(bounds.x_max, 20.0);
         assert!(bounds.y_min < 53.0);
         assert!(bounds.y_max > 53.1);
+    }
+
+    #[test]
+    fn first_sample_starts_at_the_left_edge() {
+        let bounds = PlotBounds::from_points(&[(0.0, 53.0), (1.0, 53.1)])
+            .unwrap()
+            .padded(1.0, 1e-6);
+
+        assert_eq!(bounds.x_min, 0.0);
+        assert_eq!(bounds.x_max, 1.0);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::app::{App, AppTab};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
+use crate::widgets::position_plot::PositionPlot;
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
@@ -98,9 +99,6 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
     let time_block = Block::bordered().title("Time").style(THEME.borders);
     let position_block = Block::bordered().title("Position").style(THEME.borders);
     let scatter_block = Block::bordered().title("Scatter plot").style(THEME.borders);
-    let chartsplot_block = Block::bordered()
-        .title("Position charts")
-        .style(THEME.borders);
 
     let lines = vec![
         Line::from(format!(
@@ -137,12 +135,19 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .block(Block::bordered().title("Skyplot").style(THEME.borders))
         .style(THEME.content)
         .with_hover(app.mouse_position);
+    let position_plots = PositionPlot::from(&*app)
+        .block(
+            Block::bordered()
+                .title("Position plot")
+                .style(THEME.borders),
+        )
+        .style(THEME.content);
 
     frame.render_widget(time_block, time_area);
     frame.render_widget(position_text, position_area);
     frame.render_widget(scatter_block, scatter_area);
     frame.render_widget(signals_monitor, signals_monitor_area);
-    frame.render_widget(chartsplot_block, chartsplot_area);
+    frame.render_widget(position_plots, chartsplot_area);
     frame.render_widget(skyplot, skyplot_area);
 }
 
@@ -358,6 +363,19 @@ impl<'a> From<&App> for SignalsMonitor<'a> {
             .collect();
 
         SignalsMonitor::new(signals)
+    }
+}
+
+impl<'a> From<&App> for PositionPlot<'a> {
+    fn from(app: &App) -> Self {
+        let lat_history = app.nav_history.latitude_history(100);
+        let lon_history = app.nav_history.longitude_history(100);
+        let alt_history = app.nav_history.altitude_history(100);
+
+        PositionPlot::new()
+            .with_latitude_plot(lat_history)
+            .with_longitude_plot(lon_history)
+            .with_altitude_plot(alt_history)
     }
 }
 

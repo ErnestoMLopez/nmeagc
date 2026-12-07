@@ -323,6 +323,7 @@ pub struct NavigationHistory<const N: usize> {
     min_interval: TimeDelta,
 }
 
+#[derive(Debug, Clone)]
 pub struct NavigationHistoryEntry {
     /// UTC date and time of the navigation solution.
     pub time: DateTime<Utc>,
@@ -350,7 +351,7 @@ impl<const N: usize> NavigationHistory<N> {
 
     /// Adds a new navigation solution to the history if it is at least the configured minimum
     /// interval after the last recorded entry.
-    pub fn add_entry(&mut self, entry: NavigationHistoryEntry) {
+    pub fn add_entry(&mut self, entry: &NavigationHistoryEntry) {
         let delta = self
             .time
             .back()
@@ -368,6 +369,39 @@ impl<const N: usize> NavigationHistory<N> {
         self.latitude.push_back(entry.latitude);
         self.longitude.push_back(entry.longitude);
         self.altitude.push_back(entry.altitude);
+    }
+
+    pub fn latitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+        self.elapsed
+            .iter()
+            .zip(self.latitude.iter())
+            .rev()
+            .take(length)
+            .rev()
+            .map(|(&x, &y)| (x, y))
+            .collect()
+    }
+
+    pub fn longitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+        self.elapsed
+            .iter()
+            .zip(self.longitude.iter())
+            .rev()
+            .take(length)
+            .rev()
+            .map(|(&x, &y)| (x, y))
+            .collect()
+    }
+
+    pub fn altitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+        self.elapsed
+            .iter()
+            .zip(self.altitude.iter())
+            .rev()
+            .take(length)
+            .rev()
+            .filter_map(|(&x, &y)| Some(x).zip(y))
+            .collect()
     }
 }
 
@@ -452,5 +486,41 @@ mod tests {
         sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), None, Some(true));
 
         assert!(sv.signals().is_empty());
+    }
+
+    #[test]
+    fn navigation_history_collect_oldest_latitude() {
+        let mut nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
+
+        let mut entry = NavigationHistoryEntry {
+            time: DateTime::from_timestamp(1, 0).unwrap(),
+            latitude: 34.0,
+            longitude: -150.0,
+            altitude: Some(10.0),
+        };
+
+        nav_history.add_entry(&entry);
+
+        entry.time = entry
+            .time
+            .checked_add_signed(TimeDelta::seconds(1))
+            .unwrap();
+        entry.latitude += 1.0;
+
+        nav_history.add_entry(&entry);
+
+        entry.time = entry
+            .time
+            .checked_add_signed(TimeDelta::seconds(1))
+            .unwrap();
+        entry.latitude += 1.0;
+
+        nav_history.add_entry(&entry);
+
+        let lat_history = nav_history.latitude_history(2);
+
+        assert_eq!(lat_history.len(), 2);
+        assert_eq!((1.0, 35.0), lat_history[0]);
+        assert_eq!((2.0, 36.0), lat_history[1]);
     }
 }

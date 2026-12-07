@@ -191,7 +191,6 @@ impl App {
         if let Some(time) = self.nav_data.time
             && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, gga))
         {
-            debug!("Adding navigation history entry from GGA");
             self.nav_history.add_entry(&nav_entry);
         }
     }
@@ -222,7 +221,6 @@ impl App {
         if let Some(time) = self.nav_data.time
             && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, gns))
         {
-            debug!("Adding navigation history entry from GNS");
             self.nav_history.add_entry(&nav_entry);
         }
     }

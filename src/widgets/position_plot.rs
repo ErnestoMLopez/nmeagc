@@ -384,6 +384,7 @@ fn finite_history(mut history: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeUnit {
     Seconds,
+    Minutes,
     Hours,
 }
 
@@ -392,6 +393,8 @@ impl TimeUnit {
     fn from_max_seconds(max_seconds: f64) -> Self {
         if max_seconds > 3600.0 {
             Self::Hours
+        } else if max_seconds > 60.0 {
+            Self::Minutes
         } else {
             Self::Seconds
         }
@@ -400,6 +403,7 @@ impl TimeUnit {
     fn title(self) -> &'static str {
         match self {
             Self::Seconds => "Time [s]",
+            Self::Minutes => "Time [m]",
             Self::Hours => "Time [h]",
         }
     }
@@ -407,6 +411,7 @@ impl TimeUnit {
     fn decimals(self) -> usize {
         match self {
             Self::Seconds => 0,
+            Self::Minutes => 0,
             Self::Hours => 1,
         }
     }
@@ -415,6 +420,7 @@ impl TimeUnit {
     fn scale(self) -> f64 {
         match self {
             Self::Seconds => 1.0,
+            Self::Minutes => 1.0 / 60.0,
             Self::Hours => 1.0 / 3600.0,
         }
     }
@@ -703,13 +709,22 @@ mod tests {
     #[test]
     fn units_are_selected_from_the_largest_values() {
         let short = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (100.0, 53.1)],
-            vec![(0.0, -150.0), (100.0, -150.1)],
-            vec![(0.0, 50.0), (100.0, 60.0)],
+            vec![(0.0, 53.0), (40.0, 53.1)],
+            vec![(0.0, -150.0), (40.0, -150.1)],
+            vec![(0.0, 50.0), (40.0, 60.0)],
         );
 
         assert_eq!(short.time_unit, TimeUnit::Seconds);
         assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
+
+        let medium = PositionPlot::from_histories(
+            vec![(0.0, 53.0), (61.0, 53.1)],
+            vec![(0.0, -150.0), (61.0, -150.1)],
+            vec![(0.0, 50.0), (61.0, 60.0)],
+        );
+
+        assert_eq!(medium.time_unit, TimeUnit::Minutes);
+        assert_eq!(medium.altitude_unit, AltitudeUnit::Meters);
 
         let long = PositionPlot::from_histories(
             vec![(0.0, 53.0), (3601.0, 53.1)],
@@ -736,8 +751,10 @@ mod tests {
 
     #[test]
     fn unit_detection_uses_strict_thresholds() {
-        assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Seconds);
         assert_eq!(TimeUnit::from_max_seconds(3600.1), TimeUnit::Hours);
+        assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Minutes);
+        assert_eq!(TimeUnit::from_max_seconds(60.1), TimeUnit::Minutes);
+        assert_eq!(TimeUnit::from_max_seconds(60.0), TimeUnit::Seconds);
         assert_eq!(AltitudeUnit::from_max_meters(1000.0), AltitudeUnit::Meters);
         assert_eq!(
             AltitudeUnit::from_max_meters(1000.1),
@@ -756,9 +773,14 @@ mod tests {
         assert_eq!(plot.altitude_unit.title(), "Alt [km]");
         assert_eq!(plot.altitude_unit.decimals(), 1);
 
-        assert_eq!(TimeUnit::Seconds.decimals(), 0);
-        assert_eq!(TimeUnit::Seconds.title(), "Time [s]");
-        assert_eq!(AltitudeUnit::Meters.title(), "Alt [m]");
+        let plot = PositionPlot::new()
+            .with_time_unit(TimeUnit::Minutes)
+            .with_altitude_unit(AltitudeUnit::Meters);
+
+        assert_eq!(plot.time_unit.title(), "Time [m]");
+        assert_eq!(plot.time_unit.decimals(), 0);
+        assert_eq!(plot.altitude_unit.title(), "Alt [m]");
+        assert_eq!(plot.altitude_unit.decimals(), 1);
     }
 
     #[test]
@@ -767,6 +789,9 @@ mod tests {
 
         let plot = PositionPlot::new().with_time_unit(TimeUnit::Hours);
         assert!((plot.x_min_span() - 1.0 / 3600.0).abs() < 1e-12);
+
+        let plot = PositionPlot::new().with_time_unit(TimeUnit::Minutes);
+        assert!((plot.x_min_span() - 1.0 / 60.0).abs() < 1e-12);
     }
 
     #[test]

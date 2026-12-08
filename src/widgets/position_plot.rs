@@ -124,7 +124,7 @@ impl<'a> PositionPlot<'a> {
         let altitude_max_gap = self
             .nominal_interval()
             .map(|interval| interval * ALTITUDE_GAP_FACTOR);
-        let altitude_min_y_pad = Self::unit_span(self.altitude_unit.decimals());
+        let altitude_min_y_pad = unit_span(self.altitude_unit.decimals());
 
         [
             Series {
@@ -155,16 +155,6 @@ impl<'a> PositionPlot<'a> {
                 show_x_axis: true,
             },
         ]
-    }
-
-    /// Smallest span that is meaningful for the time axis: one second in display units.
-    fn x_min_span(&self) -> f64 {
-        self.time_unit.scale()
-    }
-
-    /// Span covered by the last displayed digit for the given number of decimals.
-    fn unit_span(decimals: usize) -> f64 {
-        10f64.powi(-(decimals as i32))
     }
 
     fn series_chart<'b>(
@@ -256,7 +246,7 @@ impl<'a> Widget for PositionPlot<'a> {
         let areas: [Rect; 3] = widget_area.layout(&layout);
         let series = self.series();
 
-        let Some(x_bounds) = PlotBounds::x_bounds(&series, self.x_min_span()) else {
+        let Some(x_bounds) = PlotBounds::x_bounds(&series, self.time_unit.scale()) else {
             self.render_placeholder(widget_area, buf, "Waiting for position data...");
             return;
         };
@@ -372,6 +362,11 @@ fn scale_altitude(history: Vec<(f64, f64)>, unit: AltitudeUnit) -> Vec<(f64, f64
         .into_iter()
         .map(|(x, y)| (x, y * unit.scale()))
         .collect()
+}
+
+/// Span covered by the last displayed digit for the given number of decimals.
+fn unit_span(decimals: usize) -> f64 {
+    10f64.powi(-(decimals as i32))
 }
 
 /// Removes samples with non-finite coordinates so that they cannot corrupt the plot bounds.
@@ -784,14 +779,14 @@ mod tests {
     }
 
     #[test]
-    fn x_min_span_is_one_second_in_display_units() {
-        assert_eq!(PositionPlot::new().x_min_span(), 1.0);
+    fn time_min_span_is_one_second_in_display_units() {
+        assert_eq!(PositionPlot::new().time_unit.scale(), 1.0);
 
         let plot = PositionPlot::new().with_time_unit(TimeUnit::Hours);
-        assert!((plot.x_min_span() - 1.0 / 3600.0).abs() < 1e-12);
+        assert!((plot.time_unit.scale() - 1.0 / 3600.0).abs() < 1e-12);
 
         let plot = PositionPlot::new().with_time_unit(TimeUnit::Minutes);
-        assert!((plot.x_min_span() - 1.0 / 60.0).abs() < 1e-12);
+        assert!((plot.time_unit.scale() - 1.0 / 60.0).abs() < 1e-12);
     }
 
     #[test]

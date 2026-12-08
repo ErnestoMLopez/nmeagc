@@ -1,7 +1,7 @@
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect, Size};
 use ratatui::style::{Style, Stylize};
-use ratatui::symbols::Marker;
+use ratatui::symbols::{Marker, line};
 use ratatui::widgets::{Axis, Block, BlockExt, Chart, Dataset, GraphType, Paragraph, Widget};
 
 pub struct PositionPlot<'a> {
@@ -82,6 +82,7 @@ impl<'a> PositionPlot<'a> {
                 y_decimals: 1,
                 min_y_pad: 1e-6,
                 max_gap: None,
+                show_x_axis: false,
             },
             Series {
                 data: self.longitude_history.as_slice(),
@@ -90,6 +91,7 @@ impl<'a> PositionPlot<'a> {
                 y_decimals: 1,
                 min_y_pad: 1e-6,
                 max_gap: None,
+                show_x_axis: false,
             },
             Series {
                 data: self.altitude_history.as_slice(),
@@ -98,34 +100,74 @@ impl<'a> PositionPlot<'a> {
                 y_decimals: 1,
                 min_y_pad: 0.1,
                 max_gap: altitude_max_gap,
+                show_x_axis: true,
             },
         ]
     }
 
-    fn series_chart<'b>(&self, series: Series<'b>, bounds: PlotBounds) -> Chart<'b> {
+    fn series_chart<'b>(&self, series: &Series<'b>, bounds: PlotBounds) -> Chart<'b> {
         let datasets = series.datasets();
 
         let x_axis = Axis::default()
-            .title("Time [s]")
             .style(Style::default().white())
-            .bounds([bounds.x_min, bounds.x_max])
-            .labels([
+            .bounds([bounds.x_min, bounds.x_max]);
+        let x_axis = if series.show_x_axis {
+            x_axis.title("Time [s]").labels([
                 format!("{:.0}", bounds.x_min),
                 format!("{:.0}", bounds.x_max),
-            ]);
+            ])
+        } else {
+            x_axis
+        };
         let y_axis = Axis::default()
             .title(series.y_title)
             .style(Style::default().white())
             .bounds([bounds.y_min, bounds.y_max])
-            .labels([
-                format!("{:.*}", series.y_decimals, bounds.y_min),
-                format!("{:.*}", series.y_decimals, bounds.y_max),
-            ]);
+            .labels(series.y_labels(bounds));
 
         Chart::new(datasets)
             .x_axis(x_axis)
             .y_axis(y_axis)
             .style(self.style)
+    }
+
+    /// Draws the x-axis line for a chart that does not render its own labels.
+    ///
+    /// This is a workaround for a Ratatui limitation. In its current version if an axis doesn't
+    /// have labels, it also doesn't render the axis line.
+    fn render_x_axis_line(
+        &self,
+        chart_area: Rect,
+        series: &Series<'_>,
+        bounds: PlotBounds,
+        buf: &mut Buffer,
+    ) {
+        let row = chart_area.bottom();
+        let label_width = series
+            .y_labels(bounds)
+            .iter()
+            .map(String::len)
+            .max()
+            .unwrap_or_default() as u16;
+        let label_width = label_width.min(chart_area.width / 3);
+        let y_axis_x = chart_area.left() + label_width;
+        let has_y_axis = y_axis_x + 1 < chart_area.right();
+        let graph_left = y_axis_x + u16::from(has_y_axis);
+
+        if graph_left >= chart_area.right() {
+            return;
+        }
+
+        let style = Style::default().white();
+        for x in graph_left..chart_area.right() {
+            buf[(x, row)].set_symbol(line::HORIZONTAL).set_style(style);
+        }
+
+        if has_y_axis {
+            buf[(y_axis_x, row)]
+                .set_symbol(line::BOTTOM_LEFT)
+                .set_style(style);
+        }
     }
 
     fn render_placeholder(&self, area: Rect, buf: &mut Buffer, text: &str) {
@@ -166,9 +208,19 @@ impl<'a> Widget for PositionPlot<'a> {
 
         for (area, series) in areas.into_iter().zip(series) {
             let name = series.name;
-            match PlotBounds::for_series(&series, x_bounds) {
-                Some(bounds) => self.series_chart(series, bounds).render(area, buf),
-                None => self.render_placeholder(area, buf, &format!("No {name} data")),
+            let Some(bounds) = PlotBounds::for_series(&series, x_bounds) else {
+                self.render_placeholder(area, buf, &format!("No {name} data"));
+                continue;
+            };
+
+            let chart = self.series_chart(&series, bounds);
+
+            if series.show_x_axis || area.height < 2 {
+                chart.render(area, buf);
+            } else {
+                let chart_area = area.resize(Size::new(area.width, area.height - 1));
+                self.render_x_axis_line(chart_area, &series, bounds, buf);
+                chart.render(chart_area, buf);
             }
         }
     }
@@ -181,6 +233,7 @@ struct Series<'a> {
     y_decimals: usize,
     min_y_pad: f64,
     max_gap: Option<f64>,
+    show_x_axis: bool,
 }
 
 impl<'a> Series<'a> {
@@ -217,6 +270,13 @@ impl<'a> Series<'a> {
                     .red()
             })
             .collect()
+    }
+
+    fn y_labels(&self, bounds: PlotBounds) -> [String; 2] {
+        [
+            format!("{:.*}", self.y_decimals, bounds.y_min),
+            format!("{:.*}", self.y_decimals, bounds.y_max),
+        ]
     }
 }
 
@@ -320,6 +380,7 @@ mod tests {
             y_decimals: 1,
             min_y_pad: 1.0,
             max_gap: None,
+            show_x_axis: false,
         }
     }
 
@@ -441,22 +502,58 @@ mod tests {
         assert!(PlotBounds::for_series(&series(&[]), [0.0, 1.0]).is_none());
     }
 
-    #[test]
-    fn empty_plot_renders_a_placeholder() {
-        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    fn render_to_string(widget: impl Widget, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| frame.render_widget(PositionPlot::new(), frame.area()))
+            .draw(|frame| frame.render_widget(widget, frame.area()))
             .unwrap();
 
         let buffer = terminal.backend().buffer();
-        let rendered = (0..buffer.area.height)
+        (0..buffer.area.height)
             .map(|y| {
                 (0..buffer.area.width)
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             })
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+
+    #[test]
+    fn only_the_bottom_plot_renders_the_time_axis() {
+        let history = vec![(0.0, 1.0), (1.0, 2.0)];
+        let rendered = render_to_string(
+            PositionPlot::new()
+                .with_latitude_plot(history.clone())
+                .with_longitude_plot(history.clone())
+                .with_altitude_plot(history),
+            40,
+            24,
+        );
+
+        assert_eq!(rendered.matches("Time [s]").count(), 1);
+    }
+
+    #[test]
+    fn every_plot_renders_an_axis_line() {
+        let history = vec![(0.0, 1.0), (1.0, 2.0)];
+        let rendered = render_to_string(
+            PositionPlot::new()
+                .with_latitude_plot(history.clone())
+                .with_longitude_plot(history.clone())
+                .with_altitude_plot(history),
+            40,
+            24,
+        );
+
+        let axis_rows = rendered.lines().filter(|line| line.contains('─')).count();
+
+        assert_eq!(axis_rows, 3);
+    }
+
+    #[test]
+    fn empty_plot_renders_a_placeholder() {
+        let rendered = render_to_string(PositionPlot::new(), 40, 12);
 
         assert!(rendered.contains("Waiting for position data..."));
     }

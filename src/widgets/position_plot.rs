@@ -12,6 +12,9 @@ pub struct PositionPlot<'a> {
     style: Style,
 }
 
+/// Maximum multiple of the nominal sample interval that is still connected by a line.
+const ALTITUDE_GAP_FACTOR: f64 = 1.5;
+
 impl<'a> PositionPlot<'a> {
     pub fn new() -> Self {
         Self {
@@ -24,17 +27,17 @@ impl<'a> PositionPlot<'a> {
     }
 
     pub fn with_latitude_plot(mut self, lat_history: Vec<(f64, f64)>) -> Self {
-        self.latitude_history = lat_history;
+        self.latitude_history = finite_history(lat_history);
         self
     }
 
     pub fn with_longitude_plot(mut self, lon_history: Vec<(f64, f64)>) -> Self {
-        self.longitude_history = lon_history;
+        self.longitude_history = finite_history(lon_history);
         self
     }
 
     pub fn with_altitude_plot(mut self, alt_history: Vec<(f64, f64)>) -> Self {
-        self.altitude_history = alt_history;
+        self.altitude_history = finite_history(alt_history);
         self
     }
 
@@ -51,7 +54,26 @@ impl<'a> PositionPlot<'a> {
         self
     }
 
+    /// Smallest positive spacing between consecutive samples across all series. Used to detect
+    /// gaps in series whose samples may be missing.
+    fn nominal_interval(&self) -> Option<f64> {
+        [
+            &self.latitude_history,
+            &self.longitude_history,
+            &self.altitude_history,
+        ]
+        .into_iter()
+        .flat_map(|history| history.windows(2))
+        .map(|pair| pair[1].0 - pair[0].0)
+        .filter(|interval| *interval > 0.0)
+        .reduce(f64::min)
+    }
+
     fn series(&self) -> [Series<'_>; 3] {
+        let altitude_max_gap = self
+            .nominal_interval()
+            .map(|interval| interval * ALTITUDE_GAP_FACTOR);
+
         [
             Series {
                 data: self.latitude_history.as_slice(),
@@ -59,6 +81,7 @@ impl<'a> PositionPlot<'a> {
                 y_title: "Lat [°]",
                 y_decimals: 1,
                 min_y_pad: 1e-6,
+                max_gap: None,
             },
             Series {
                 data: self.longitude_history.as_slice(),
@@ -66,6 +89,7 @@ impl<'a> PositionPlot<'a> {
                 y_title: "Lon [°]",
                 y_decimals: 1,
                 min_y_pad: 1e-6,
+                max_gap: None,
             },
             Series {
                 data: self.altitude_history.as_slice(),
@@ -73,16 +97,13 @@ impl<'a> PositionPlot<'a> {
                 y_title: "Alt [m]",
                 y_decimals: 1,
                 min_y_pad: 0.1,
+                max_gap: altitude_max_gap,
             },
         ]
     }
 
     fn series_chart<'b>(&self, series: Series<'b>, bounds: PlotBounds) -> Chart<'b> {
-        let dataset = Dataset::default()
-            .data(series.data)
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .red();
+        let datasets = series.datasets();
 
         let x_axis = Axis::default()
             .title("Time [s]")
@@ -101,7 +122,7 @@ impl<'a> PositionPlot<'a> {
                 format!("{:.*}", series.y_decimals, bounds.y_max),
             ]);
 
-        Chart::new(vec![dataset])
+        Chart::new(datasets)
             .x_axis(x_axis)
             .y_axis(y_axis)
             .style(self.style)
@@ -159,6 +180,50 @@ struct Series<'a> {
     y_title: &'a str,
     y_decimals: usize,
     min_y_pad: f64,
+    max_gap: Option<f64>,
+}
+
+impl<'a> Series<'a> {
+    /// Builds one dataset per contiguous run, so gaps larger than `max_gap` are not connected.
+    fn datasets(&self) -> Vec<Dataset<'a>> {
+        let data = self.data;
+        let runs: Vec<&'a [(f64, f64)]> = match self.max_gap {
+            Some(max_gap) => {
+                let mut runs = Vec::new();
+                let mut start = 0;
+
+                for (index, pair) in data.windows(2).enumerate() {
+                    if pair[1].0 - pair[0].0 > max_gap {
+                        runs.push(&data[start..=index]);
+                        start = index + 1;
+                    }
+                }
+
+                if start < data.len() {
+                    runs.push(&data[start..]);
+                }
+
+                runs
+            }
+            None => vec![data],
+        };
+
+        runs.into_iter()
+            .map(|run| {
+                Dataset::default()
+                    .data(run)
+                    .marker(Marker::Braille)
+                    .graph_type(GraphType::Line)
+                    .red()
+            })
+            .collect()
+    }
+}
+
+/// Removes samples with non-finite coordinates so that they cannot corrupt the plot bounds.
+fn finite_history(mut history: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    history.retain(|(x, y)| x.is_finite() && y.is_finite());
+    history
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -254,7 +319,62 @@ mod tests {
             y_title: "",
             y_decimals: 1,
             min_y_pad: 1.0,
+            max_gap: None,
         }
+    }
+
+    fn series_with_gap(data: &[(f64, f64)], max_gap: Option<f64>) -> Series<'_> {
+        Series {
+            max_gap,
+            ..series(data)
+        }
+    }
+
+    #[test]
+    fn non_finite_samples_are_filtered() {
+        let plot = PositionPlot::new().with_latitude_plot(vec![
+            (0.0, f64::NAN),
+            (1.0, 53.0),
+            (f64::INFINITY, 53.1),
+            (2.0, f64::NEG_INFINITY),
+        ]);
+
+        assert_eq!(plot.latitude_history, vec![(1.0, 53.0)]);
+    }
+
+    #[test]
+    fn nominal_interval_is_the_smallest_positive_spacing() {
+        let plot = PositionPlot::new().with_latitude_plot(vec![(0.0, 1.0), (1.0, 2.0), (3.0, 3.0)]);
+
+        assert_eq!(plot.nominal_interval(), Some(1.0));
+    }
+
+    #[test]
+    fn datasets_split_on_large_gaps() {
+        let data = [(0.0, 1.0), (1.0, 2.0), (5.0, 3.0), (6.0, 4.0)];
+
+        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 2);
+    }
+
+    #[test]
+    fn datasets_keep_contiguous_data_together() {
+        let data = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)];
+
+        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 1);
+    }
+
+    #[test]
+    fn datasets_without_a_gap_threshold_are_not_split() {
+        let data = [(0.0, 1.0), (10.0, 2.0)];
+
+        assert_eq!(series_with_gap(&data, None).datasets().len(), 1);
+    }
+
+    #[test]
+    fn datasets_keep_single_samples() {
+        let data = [(0.0, 1.0)];
+
+        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 1);
     }
 
     #[test]

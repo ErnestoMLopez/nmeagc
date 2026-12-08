@@ -374,14 +374,12 @@ impl<'a> From<&App> for SignalsMonitor<'a> {
 impl<'a> From<&App> for PositionPlot<'a> {
     fn from(app: &App) -> Self {
         let sample_count = app.nav_history.span_samples(POSITION_PLOT_SPAN);
-        let lat_history = app.nav_history.latitude_history(sample_count);
-        let lon_history = app.nav_history.longitude_history(sample_count);
-        let alt_history = app.nav_history.altitude_history(sample_count);
 
-        PositionPlot::new()
-            .with_latitude_plot(lat_history)
-            .with_longitude_plot(lon_history)
-            .with_altitude_plot(alt_history)
+        PositionPlot::from_histories(
+            app.nav_history.latitude_history(sample_count),
+            app.nav_history.longitude_history(sample_count),
+            app.nav_history.altitude_history(sample_count),
+        )
     }
 }
 

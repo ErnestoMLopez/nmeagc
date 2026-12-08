@@ -8,6 +8,8 @@ pub struct PositionPlot<'a> {
     latitude_history: Vec<(f64, f64)>,
     longitude_history: Vec<(f64, f64)>,
     altitude_history: Vec<(f64, f64)>,
+    time_unit: TimeUnit,
+    altitude_unit: AltitudeUnit,
     block: Option<Block<'a>>,
     style: Style,
 }
@@ -21,23 +23,72 @@ impl<'a> PositionPlot<'a> {
             latitude_history: Vec::new(),
             longitude_history: Vec::new(),
             altitude_history: Vec::new(),
+            time_unit: TimeUnit::Seconds,
+            altitude_unit: AltitudeUnit::Meters,
             block: None,
             style: Style::default(),
         }
     }
 
-    pub fn with_latitude_plot(mut self, lat_history: Vec<(f64, f64)>) -> Self {
+    /// Builds a plot from histories whose time axis is in seconds and whose altitude is in meters,
+    /// selecting the display units from the largest value in each dataset.
+    pub fn from_histories(
+        latitude_history: Vec<(f64, f64)>,
+        longitude_history: Vec<(f64, f64)>,
+        altitude_history: Vec<(f64, f64)>,
+    ) -> Self {
+        let max_time = [&latitude_history, &longitude_history, &altitude_history]
+            .into_iter()
+            .flatten()
+            .map(|&(x, _)| x.abs())
+            .filter(|x| x.is_finite())
+            .fold(0.0, f64::max);
+        let max_alt = altitude_history
+            .iter()
+            .map(|&(_, y)| y.abs())
+            .filter(|y| y.is_finite())
+            .fold(0.0, f64::max);
+
+        let time_unit = TimeUnit::from_max_seconds(max_time);
+        let altitude_unit = AltitudeUnit::from_max_meters(max_alt);
+
+        Self::new()
+            .with_time_unit(time_unit)
+            .with_altitude_unit(altitude_unit)
+            .with_latitude_plot(scale_time(latitude_history, time_unit))
+            .with_longitude_plot(scale_time(longitude_history, time_unit))
+            .with_altitude_plot(scale_altitude(
+                scale_time(altitude_history, time_unit),
+                altitude_unit,
+            ))
+    }
+
+    fn with_latitude_plot(mut self, lat_history: Vec<(f64, f64)>) -> Self {
         self.latitude_history = finite_history(lat_history);
         self
     }
 
-    pub fn with_longitude_plot(mut self, lon_history: Vec<(f64, f64)>) -> Self {
+    fn with_longitude_plot(mut self, lon_history: Vec<(f64, f64)>) -> Self {
         self.longitude_history = finite_history(lon_history);
         self
     }
 
-    pub fn with_altitude_plot(mut self, alt_history: Vec<(f64, f64)>) -> Self {
+    fn with_altitude_plot(mut self, alt_history: Vec<(f64, f64)>) -> Self {
         self.altitude_history = finite_history(alt_history);
+        self
+    }
+
+    /// Sets the unit used for the time-axis labels.
+    #[must_use = "method moves the value of self and returns the modified value"]
+    fn with_time_unit(mut self, unit: TimeUnit) -> Self {
+        self.time_unit = unit;
+        self
+    }
+
+    /// Sets the unit used for the altitude-axis labels.
+    #[must_use = "method moves the value of self and returns the modified value"]
+    fn with_altitude_unit(mut self, unit: AltitudeUnit) -> Self {
+        self.altitude_unit = unit;
         self
     }
 
@@ -73,6 +124,7 @@ impl<'a> PositionPlot<'a> {
         let altitude_max_gap = self
             .nominal_interval()
             .map(|interval| interval * ALTITUDE_GAP_FACTOR);
+        let altitude_min_y_pad = Self::unit_span(self.altitude_unit.decimals());
 
         [
             Series {
@@ -96,25 +148,40 @@ impl<'a> PositionPlot<'a> {
             Series {
                 data: self.altitude_history.as_slice(),
                 name: "Altitude",
-                y_title: "Alt [m]",
-                y_decimals: 1,
-                min_y_pad: 0.1,
+                y_title: self.altitude_unit.title(),
+                y_decimals: self.altitude_unit.decimals(),
+                min_y_pad: altitude_min_y_pad,
                 max_gap: altitude_max_gap,
                 show_x_axis: true,
             },
         ]
     }
 
-    fn series_chart<'b>(&self, series: &Series<'b>, bounds: PlotBounds) -> Chart<'b> {
+    /// Smallest span that is meaningful for the time axis: one second in display units.
+    fn x_min_span(&self) -> f64 {
+        self.time_unit.scale()
+    }
+
+    /// Span covered by the last displayed digit for the given number of decimals.
+    fn unit_span(decimals: usize) -> f64 {
+        10f64.powi(-(decimals as i32))
+    }
+
+    fn series_chart<'b>(
+        &self,
+        series: &Series<'b>,
+        bounds: PlotBounds,
+        label_width: usize,
+    ) -> Chart<'b> {
         let datasets = series.datasets();
 
         let x_axis = Axis::default()
             .style(Style::default().white())
             .bounds([bounds.x_min, bounds.x_max]);
         let x_axis = if series.show_x_axis {
-            x_axis.title("Time [s]").labels([
-                format!("{:.0}", bounds.x_min),
-                format!("{:.0}", bounds.x_max),
+            x_axis.title(self.time_unit.title()).labels([
+                format!("{:.*}", self.time_unit.decimals(), bounds.x_min),
+                format!("{:.*}", self.time_unit.decimals(), bounds.x_max),
             ])
         } else {
             x_axis
@@ -123,7 +190,7 @@ impl<'a> PositionPlot<'a> {
             .title(series.y_title)
             .style(Style::default().white())
             .bounds([bounds.y_min, bounds.y_max])
-            .labels(series.y_labels(bounds));
+            .labels(series.y_labels(bounds, label_width));
 
         Chart::new(datasets)
             .x_axis(x_axis)
@@ -135,21 +202,9 @@ impl<'a> PositionPlot<'a> {
     ///
     /// This is a workaround for a Ratatui limitation. In its current version if an axis doesn't
     /// have labels, it also doesn't render the axis line.
-    fn render_x_axis_line(
-        &self,
-        chart_area: Rect,
-        series: &Series<'_>,
-        bounds: PlotBounds,
-        buf: &mut Buffer,
-    ) {
+    fn render_x_axis_line(&self, chart_area: Rect, label_width: usize, buf: &mut Buffer) {
         let row = chart_area.bottom();
-        let label_width = series
-            .y_labels(bounds)
-            .iter()
-            .map(String::len)
-            .max()
-            .unwrap_or_default() as u16;
-        let label_width = label_width.min(chart_area.width / 3);
+        let label_width = (label_width as u16).min(chart_area.width / 3);
         let y_axis_x = chart_area.left() + label_width;
         let has_y_axis = y_axis_x + 1 < chart_area.right();
         let graph_left = y_axis_x + u16::from(has_y_axis);
@@ -201,25 +256,35 @@ impl<'a> Widget for PositionPlot<'a> {
         let areas: [Rect; 3] = widget_area.layout(&layout);
         let series = self.series();
 
-        let Some(x_bounds) = PlotBounds::x_bounds(&series) else {
+        let Some(x_bounds) = PlotBounds::x_bounds(&series, self.x_min_span()) else {
             self.render_placeholder(widget_area, buf, "Waiting for position data...");
             return;
         };
 
+        let mut charts = Vec::with_capacity(3);
         for (area, series) in areas.into_iter().zip(series) {
-            let name = series.name;
-            let Some(bounds) = PlotBounds::for_series(&series, x_bounds) else {
-                self.render_placeholder(area, buf, &format!("No {name} data"));
-                continue;
-            };
+            match PlotBounds::for_series(&series, x_bounds) {
+                Some(bounds) => charts.push((area, series, bounds)),
+                None => self.render_placeholder(area, buf, &format!("No {} data", series.name)),
+            }
+        }
 
-            let chart = self.series_chart(&series, bounds);
+        let x_label_width = format!("{:.*}", self.time_unit.decimals(), x_bounds[0]).len();
+        let label_width = charts
+            .iter()
+            .map(|(_, series, bounds)| series.y_label_width(*bounds))
+            .max()
+            .unwrap_or_default()
+            .max(x_label_width.saturating_sub(1));
+
+        for (area, series, bounds) in charts {
+            let chart = self.series_chart(&series, bounds, label_width);
 
             if series.show_x_axis || area.height < 2 {
                 chart.render(area, buf);
             } else {
                 let chart_area = area.resize(Size::new(area.width, area.height - 1));
-                self.render_x_axis_line(chart_area, &series, bounds, buf);
+                self.render_x_axis_line(chart_area, label_width, buf);
                 chart.render(chart_area, buf);
             }
         }
@@ -272,7 +337,20 @@ impl<'a> Series<'a> {
             .collect()
     }
 
-    fn y_labels(&self, bounds: PlotBounds) -> [String; 2] {
+    fn y_labels(&self, bounds: PlotBounds, width: usize) -> [String; 2] {
+        self.unpadded_y_labels(bounds)
+            .map(|label| format!("{label:>width$}"))
+    }
+
+    fn y_label_width(&self, bounds: PlotBounds) -> usize {
+        self.unpadded_y_labels(bounds)
+            .iter()
+            .map(String::len)
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn unpadded_y_labels(&self, bounds: PlotBounds) -> [String; 2] {
         [
             format!("{:.*}", self.y_decimals, bounds.y_min),
             format!("{:.*}", self.y_decimals, bounds.y_max),
@@ -280,10 +358,103 @@ impl<'a> Series<'a> {
     }
 }
 
+/// Converts a history whose x axis is in seconds into the given time unit.
+fn scale_time(history: Vec<(f64, f64)>, unit: TimeUnit) -> Vec<(f64, f64)> {
+    history
+        .into_iter()
+        .map(|(seconds, value)| (seconds * unit.scale(), value))
+        .collect()
+}
+
+/// Converts an altitude history to the given altitude unit
+fn scale_altitude(history: Vec<(f64, f64)>, unit: AltitudeUnit) -> Vec<(f64, f64)> {
+    history
+        .into_iter()
+        .map(|(x, y)| (x, y * unit.scale()))
+        .collect()
+}
+
 /// Removes samples with non-finite coordinates so that they cannot corrupt the plot bounds.
 fn finite_history(mut history: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     history.retain(|(x, y)| x.is_finite() && y.is_finite());
     history
+}
+
+/// Unit used to display the time axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeUnit {
+    Seconds,
+    Hours,
+}
+
+impl TimeUnit {
+    /// Selects hours once the largest elapsed time exceeds an hour, otherwise seconds.
+    fn from_max_seconds(max_seconds: f64) -> Self {
+        if max_seconds > 3600.0 {
+            Self::Hours
+        } else {
+            Self::Seconds
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Seconds => "Time [s]",
+            Self::Hours => "Time [h]",
+        }
+    }
+
+    fn decimals(self) -> usize {
+        match self {
+            Self::Seconds => 0,
+            Self::Hours => 1,
+        }
+    }
+
+    /// Number of display units covered by one second.
+    fn scale(self) -> f64 {
+        match self {
+            Self::Seconds => 1.0,
+            Self::Hours => 1.0 / 3600.0,
+        }
+    }
+}
+
+/// Unit used to display the altitude axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AltitudeUnit {
+    Meters,
+    Kilometers,
+}
+
+impl AltitudeUnit {
+    /// Selects kilometers once the largest altitude exceeds a kilometer, otherwise meters.
+    fn from_max_meters(max_meters: f64) -> Self {
+        if max_meters > 1000.0 {
+            Self::Kilometers
+        } else {
+            Self::Meters
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Meters => "Alt [m]",
+            Self::Kilometers => "Alt [km]",
+        }
+    }
+
+    fn decimals(self) -> usize {
+        1
+    }
+
+    /// Number of display units covered by one meter.
+    fn scale(self) -> f64 {
+        match self {
+            Self::Meters => 1.0,
+            Self::Kilometers => 1.0 / 1000.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -327,9 +498,9 @@ impl PlotBounds {
         Some(bounds)
     }
 
-    /// Returns the time span shared by all series, expanded to the right when it would otherwise
-    /// be degenerate.
-    fn x_bounds(series: &[Series<'_>]) -> Option<[f64; 2]> {
+    /// Returns the time span shared by all series, expanded to the right by `min_span` when it
+    /// would otherwise be degenerate.
+    fn x_bounds(series: &[Series<'_>], min_span: f64) -> Option<[f64; 2]> {
         let mut xs = series
             .iter()
             .flat_map(|series| series.data.iter().map(|&(x, _)| x));
@@ -344,7 +515,7 @@ impl PlotBounds {
         if min < max {
             Some([min, max])
         } else {
-            Some([min, min + 1.0])
+            Some([min, min + min_span])
         }
     }
 
@@ -441,7 +612,7 @@ mod tests {
     #[test]
     fn empty_points_have_no_bounds() {
         assert!(PlotBounds::from_points(&[]).is_none());
-        assert!(PlotBounds::x_bounds(&[]).is_none());
+        assert!(PlotBounds::x_bounds(&[], 1.0).is_none());
     }
 
     #[test]
@@ -468,7 +639,7 @@ mod tests {
         let altitude = [(50.0, 60.0), (80.0, 60.1)];
         let series = [series(&latitude), series(&altitude)];
 
-        assert_eq!(PlotBounds::x_bounds(&series), Some([0.0, 100.0]));
+        assert_eq!(PlotBounds::x_bounds(&series, 1.0), Some([0.0, 100.0]));
     }
 
     #[test]
@@ -476,7 +647,7 @@ mod tests {
         let latitude = [(5.0, 53.0)];
         let series = [series(&latitude)];
 
-        assert_eq!(PlotBounds::x_bounds(&series), Some([5.0, 6.0]));
+        assert_eq!(PlotBounds::x_bounds(&series, 1.0), Some([5.0, 6.0]));
     }
 
     #[test]
@@ -484,7 +655,7 @@ mod tests {
         let latitude = [(0.0, 53.0), (1.0, 53.1)];
         let series = [series(&latitude)];
 
-        assert_eq!(PlotBounds::x_bounds(&series), Some([0.0, 1.0]));
+        assert_eq!(PlotBounds::x_bounds(&series, 1.0), Some([0.0, 1.0]));
     }
 
     #[test]
@@ -517,6 +688,110 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn y_labels_are_padded_to_a_common_width() {
+        let data = [(0.0, 1.0), (1.0, 2.0)];
+        let bounds = PlotBounds::from_points(&data).unwrap();
+        let labels = series(&data).y_labels(bounds, 8);
+
+        assert_eq!(labels[0].len(), 8);
+        assert_eq!(labels[1].len(), 8);
+    }
+
+    #[test]
+    fn units_are_selected_from_the_largest_values() {
+        let short = PositionPlot::from_histories(
+            vec![(0.0, 53.0), (100.0, 53.1)],
+            vec![(0.0, -150.0), (100.0, -150.1)],
+            vec![(0.0, 50.0), (100.0, 60.0)],
+        );
+
+        assert_eq!(short.time_unit, TimeUnit::Seconds);
+        assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
+
+        let long = PositionPlot::from_histories(
+            vec![(0.0, 53.0), (3601.0, 53.1)],
+            vec![(0.0, -150.0), (3601.0, -150.1)],
+            vec![(0.0, 50.0), (3601.0, 1500.0)],
+        );
+
+        assert_eq!(long.time_unit, TimeUnit::Hours);
+        assert_eq!(long.altitude_unit, AltitudeUnit::Kilometers);
+    }
+
+    #[test]
+    fn from_histories_converts_to_the_selected_units() {
+        let plot = PositionPlot::from_histories(
+            vec![(0.0, 53.0), (7200.0, 53.1)],
+            vec![(0.0, -150.0), (7200.0, -150.1)],
+            vec![(0.0, 500.0), (7200.0, 2000.0)],
+        );
+
+        assert_eq!(plot.latitude_history, vec![(0.0, 53.0), (2.0, 53.1)]);
+        assert_eq!(plot.longitude_history, vec![(0.0, -150.0), (2.0, -150.1)]);
+        assert_eq!(plot.altitude_history, vec![(0.0, 0.5), (2.0, 2.0)]);
+    }
+
+    #[test]
+    fn unit_detection_uses_strict_thresholds() {
+        assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Seconds);
+        assert_eq!(TimeUnit::from_max_seconds(3600.1), TimeUnit::Hours);
+        assert_eq!(AltitudeUnit::from_max_meters(1000.0), AltitudeUnit::Meters);
+        assert_eq!(
+            AltitudeUnit::from_max_meters(1000.1),
+            AltitudeUnit::Kilometers
+        );
+    }
+
+    #[test]
+    fn unit_setters_select_the_axis_labels() {
+        let plot = PositionPlot::new()
+            .with_time_unit(TimeUnit::Hours)
+            .with_altitude_unit(AltitudeUnit::Kilometers);
+
+        assert_eq!(plot.time_unit.title(), "Time [h]");
+        assert_eq!(plot.time_unit.decimals(), 1);
+        assert_eq!(plot.altitude_unit.title(), "Alt [km]");
+        assert_eq!(plot.altitude_unit.decimals(), 1);
+
+        assert_eq!(TimeUnit::Seconds.decimals(), 0);
+        assert_eq!(TimeUnit::Seconds.title(), "Time [s]");
+        assert_eq!(AltitudeUnit::Meters.title(), "Alt [m]");
+    }
+
+    #[test]
+    fn x_min_span_is_one_second_in_display_units() {
+        assert_eq!(PositionPlot::new().x_min_span(), 1.0);
+
+        let plot = PositionPlot::new().with_time_unit(TimeUnit::Hours);
+        assert!((plot.x_min_span() - 1.0 / 3600.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn plots_share_an_aligned_y_axis() {
+        let rendered = render_to_string(
+            PositionPlot::new()
+                .with_latitude_plot(vec![(0.0, 53.0), (1.0, 53.1)])
+                .with_longitude_plot(vec![(0.0, -150.0), (1.0, -150.1)])
+                .with_altitude_plot(vec![(0.0, 0.1), (1.0, 0.2)]),
+            40,
+            24,
+        );
+
+        let lines: Vec<&str> = rendered.lines().collect();
+        let axis_columns: Vec<Option<usize>> = (0..3)
+            .map(|third| {
+                lines[third * 8..(third + 1) * 8]
+                    .iter()
+                    .find_map(|line| line.chars().position(|c| c == '│'))
+            })
+            .collect();
+
+        assert!(axis_columns[0].is_some());
+        assert_eq!(axis_columns[0], axis_columns[1]);
+        assert_eq!(axis_columns[1], axis_columns[2]);
     }
 
     #[test]

@@ -171,6 +171,11 @@ impl<'a> PositionPlot<'a> {
         let x_axis = if series.show_x_axis {
             x_axis.title(self.time_unit.title()).labels([
                 format!("{:.*}", self.time_unit.decimals(), bounds.x_min),
+                format!(
+                    "{:.*}",
+                    self.time_unit.decimals(),
+                    (bounds.x_min + bounds.x_max) / 2.0
+                ),
                 format!("{:.*}", self.time_unit.decimals(), bounds.x_max),
             ])
         } else {
@@ -386,9 +391,12 @@ pub enum TimeUnit {
 impl TimeUnit {
     /// Selects hours once the largest elapsed time exceeds an hour, otherwise seconds.
     fn from_max_seconds(max_seconds: f64) -> Self {
+        // We use three labels for the X axis, and Seconds and Minutes are displayed without
+        // decimals. So e put the bounds at 3 times the previous unit, to ensure that the three
+        // labels show different values before change
         if max_seconds > 3600.0 {
             Self::Hours
-        } else if max_seconds > 60.0 {
+        } else if max_seconds > 3.0 * 60.0 {
             Self::Minutes
         } else {
             Self::Seconds
@@ -406,8 +414,8 @@ impl TimeUnit {
     fn decimals(self) -> usize {
         match self {
             Self::Seconds => 0,
-            Self::Minutes => 0,
-            Self::Hours => 1,
+            Self::Minutes => 1,
+            Self::Hours => 2,
         }
     }
 

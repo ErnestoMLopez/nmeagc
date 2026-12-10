@@ -389,11 +389,11 @@ pub enum TimeUnit {
 }
 
 impl TimeUnit {
-    /// Selects hours once the largest elapsed time exceeds an hour, otherwise seconds.
+    /// Selects hours, minutes or seconds as the time unit based on the maximum seconds count to
+    /// provide a better label display.
     fn from_max_seconds(max_seconds: f64) -> Self {
-        // We use three labels for the X axis, and Seconds and Minutes are displayed without
-        // decimals. So e put the bounds at 3 times the previous unit, to ensure that the three
-        // labels show different values before change
+        // The X axis shows three labels (start, middle and end), so the switching thresholds are
+        // chosen to keep those labels distinct when the range is displayed in the new unit.
         if max_seconds > 3600.0 {
             Self::Hours
         } else if max_seconds > 3.0 * 60.0 {
@@ -437,7 +437,8 @@ pub enum AltitudeUnit {
 }
 
 impl AltitudeUnit {
-    /// Selects kilometers once the largest altitude exceeds a kilometer, otherwise meters.
+    /// Selects kilometers or meters as the altitude unit based on the maximum altitude to provide a
+    /// better label display.
     fn from_max_meters(max_meters: f64) -> Self {
         if max_meters > 1000.0 {
             Self::Kilometers
@@ -721,9 +722,9 @@ mod tests {
         assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
 
         let medium = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (61.0, 53.1)],
-            vec![(0.0, -150.0), (61.0, -150.1)],
-            vec![(0.0, 50.0), (61.0, 60.0)],
+            vec![(0.0, 53.0), (181.0, 53.1)],
+            vec![(0.0, -150.0), (181.0, -150.1)],
+            vec![(0.0, 50.0), (181.0, 60.0)],
         );
 
         assert_eq!(medium.time_unit, TimeUnit::Minutes);
@@ -756,8 +757,8 @@ mod tests {
     fn unit_detection_uses_strict_thresholds() {
         assert_eq!(TimeUnit::from_max_seconds(3600.1), TimeUnit::Hours);
         assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Minutes);
-        assert_eq!(TimeUnit::from_max_seconds(60.1), TimeUnit::Minutes);
-        assert_eq!(TimeUnit::from_max_seconds(60.0), TimeUnit::Seconds);
+        assert_eq!(TimeUnit::from_max_seconds(180.1), TimeUnit::Minutes);
+        assert_eq!(TimeUnit::from_max_seconds(180.0), TimeUnit::Seconds);
         assert_eq!(AltitudeUnit::from_max_meters(1000.0), AltitudeUnit::Meters);
         assert_eq!(
             AltitudeUnit::from_max_meters(1000.1),
@@ -772,7 +773,7 @@ mod tests {
             .with_altitude_unit(AltitudeUnit::Kilometers);
 
         assert_eq!(plot.time_unit.title(), "Time [h]");
-        assert_eq!(plot.time_unit.decimals(), 1);
+        assert_eq!(plot.time_unit.decimals(), 2);
         assert_eq!(plot.altitude_unit.title(), "Alt [km]");
         assert_eq!(plot.altitude_unit.decimals(), 1);
 
@@ -781,7 +782,7 @@ mod tests {
             .with_altitude_unit(AltitudeUnit::Meters);
 
         assert_eq!(plot.time_unit.title(), "Time [m]");
-        assert_eq!(plot.time_unit.decimals(), 0);
+        assert_eq!(plot.time_unit.decimals(), 1);
         assert_eq!(plot.altitude_unit.title(), "Alt [m]");
         assert_eq!(plot.altitude_unit.decimals(), 1);
     }

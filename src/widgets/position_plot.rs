@@ -162,6 +162,7 @@ impl<'a> PositionPlot<'a> {
         series: &Series<'b>,
         bounds: PlotBounds,
         label_width: usize,
+        time_decimals: usize,
     ) -> Chart<'b> {
         let datasets = series.datasets();
 
@@ -169,15 +170,14 @@ impl<'a> PositionPlot<'a> {
             .style(Style::default().white())
             .bounds([bounds.x_min, bounds.x_max]);
         let x_axis = if series.show_x_axis {
-            x_axis.title(self.time_unit.title()).labels([
-                format!("{:.*}", self.time_unit.decimals(), bounds.x_min),
-                format!(
-                    "{:.*}",
-                    self.time_unit.decimals(),
-                    (bounds.x_min + bounds.x_max) / 2.0
-                ),
-                format!("{:.*}", self.time_unit.decimals(), bounds.x_max),
-            ])
+            let span_seconds = (bounds.x_max - bounds.x_min) / self.time_unit.scale();
+            let title = format!("{} (span: {span_seconds:.0} s)", self.time_unit.title());
+            let labels = [
+                format!("{:.*}", time_decimals, bounds.x_min),
+                format!("{:.*}", time_decimals, (bounds.x_min + bounds.x_max) / 2.0),
+                format!("{:.*}", time_decimals, bounds.x_max),
+            ];
+            x_axis.title(title).labels(labels)
         } else {
             x_axis
         };
@@ -264,7 +264,8 @@ impl<'a> Widget for PositionPlot<'a> {
             }
         }
 
-        let x_label_width = format!("{:.*}", self.time_unit.decimals(), x_bounds[0]).len();
+        let time_decimals = self.time_unit.decimals(x_bounds[0], x_bounds[1]);
+        let x_label_width = format!("{:.*}", time_decimals, x_bounds[0]).len();
         let label_width = charts
             .iter()
             .map(|(_, series, bounds)| series.y_label_width(*bounds))
@@ -273,7 +274,7 @@ impl<'a> Widget for PositionPlot<'a> {
             .max(x_label_width.saturating_sub(1));
 
         for (area, series, bounds) in charts {
-            let chart = self.series_chart(&series, bounds, label_width);
+            let chart = self.series_chart(&series, bounds, label_width, time_decimals);
 
             if series.show_x_axis || area.height < 2 {
                 chart.render(area, buf);
@@ -386,17 +387,18 @@ pub enum TimeUnit {
     Seconds,
     Minutes,
     Hours,
+    Days,
 }
 
 impl TimeUnit {
-    /// Selects hours, minutes or seconds as the time unit based on the maximum seconds count to
-    /// provide a better label display.
+    /// Selects days, hours, minutes or seconds as the time unit based on the maximum seconds count
+    /// to provide a better label display.
     fn from_max_seconds(max_seconds: f64) -> Self {
-        // The X axis shows three labels (start, middle and end), so the switching thresholds are
-        // chosen to keep those labels distinct when the range is displayed in the new unit.
-        if max_seconds > 3600.0 {
+        if max_seconds > 86_400.0 {
+            Self::Days
+        } else if max_seconds > 3600.0 {
             Self::Hours
-        } else if max_seconds > 3.0 * 60.0 {
+        } else if max_seconds > 60.0 {
             Self::Minutes
         } else {
             Self::Seconds
@@ -408,15 +410,15 @@ impl TimeUnit {
             Self::Seconds => "Time [s]",
             Self::Minutes => "Time [m]",
             Self::Hours => "Time [h]",
+            Self::Days => "Time [d]",
         }
     }
 
-    fn decimals(self) -> usize {
-        match self {
-            Self::Seconds => 0,
-            Self::Minutes => 1,
-            Self::Hours => 2,
-        }
+    /// Number of decimals needed to keep the axis labels distinct for the given range.
+    fn decimals(self, x_min: f64, x_max: f64) -> usize {
+        let step = (x_max - x_min) / 2.0;
+
+        (-step.log10()).ceil().clamp(0.0, 4.0) as usize
     }
 
     /// Number of display units covered by one second.
@@ -425,6 +427,7 @@ impl TimeUnit {
             Self::Seconds => 1.0,
             Self::Minutes => 1.0 / 60.0,
             Self::Hours => 1.0 / 3600.0,
+            Self::Days => 1.0 / 86_400.0,
         }
     }
 }
@@ -722,9 +725,9 @@ mod tests {
         assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
 
         let medium = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (181.0, 53.1)],
-            vec![(0.0, -150.0), (181.0, -150.1)],
-            vec![(0.0, 50.0), (181.0, 60.0)],
+            vec![(0.0, 53.0), (61.0, 53.1)],
+            vec![(0.0, -150.0), (61.0, -150.1)],
+            vec![(0.0, 50.0), (61.0, 60.0)],
         );
 
         assert_eq!(medium.time_unit, TimeUnit::Minutes);
@@ -738,6 +741,15 @@ mod tests {
 
         assert_eq!(long.time_unit, TimeUnit::Hours);
         assert_eq!(long.altitude_unit, AltitudeUnit::Kilometers);
+
+        let very_long = PositionPlot::from_histories(
+            vec![(0.0, 53.0), (86_401.0, 53.1)],
+            vec![(0.0, -150.0), (86_401.0, -150.1)],
+            vec![(0.0, 50.0), (86_401.0, 60.0)],
+        );
+
+        assert_eq!(very_long.time_unit, TimeUnit::Days);
+        assert_eq!(very_long.altitude_unit, AltitudeUnit::Meters);
     }
 
     #[test]
@@ -755,10 +767,12 @@ mod tests {
 
     #[test]
     fn unit_detection_uses_strict_thresholds() {
+        assert_eq!(TimeUnit::from_max_seconds(86_400.1), TimeUnit::Days);
+        assert_eq!(TimeUnit::from_max_seconds(86_400.0), TimeUnit::Hours);
         assert_eq!(TimeUnit::from_max_seconds(3600.1), TimeUnit::Hours);
         assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Minutes);
-        assert_eq!(TimeUnit::from_max_seconds(180.1), TimeUnit::Minutes);
-        assert_eq!(TimeUnit::from_max_seconds(180.0), TimeUnit::Seconds);
+        assert_eq!(TimeUnit::from_max_seconds(60.1), TimeUnit::Minutes);
+        assert_eq!(TimeUnit::from_max_seconds(60.0), TimeUnit::Seconds);
         assert_eq!(AltitudeUnit::from_max_meters(1000.0), AltitudeUnit::Meters);
         assert_eq!(
             AltitudeUnit::from_max_meters(1000.1),
@@ -773,7 +787,7 @@ mod tests {
             .with_altitude_unit(AltitudeUnit::Kilometers);
 
         assert_eq!(plot.time_unit.title(), "Time [h]");
-        assert_eq!(plot.time_unit.decimals(), 2);
+        assert_eq!(plot.time_unit.decimals(8.0, 8.0 + 100.0 / 3600.0), 2);
         assert_eq!(plot.altitude_unit.title(), "Alt [km]");
         assert_eq!(plot.altitude_unit.decimals(), 1);
 
@@ -782,9 +796,19 @@ mod tests {
             .with_altitude_unit(AltitudeUnit::Meters);
 
         assert_eq!(plot.time_unit.title(), "Time [m]");
-        assert_eq!(plot.time_unit.decimals(), 1);
+        assert_eq!(plot.time_unit.decimals(5.0, 5.0 + 100.0 / 60.0), 1);
         assert_eq!(plot.altitude_unit.title(), "Alt [m]");
         assert_eq!(plot.altitude_unit.decimals(), 1);
+
+        let plot = PositionPlot::new().with_time_unit(TimeUnit::Days);
+
+        assert_eq!(plot.time_unit.title(), "Time [d]");
+        assert_eq!(plot.time_unit.decimals(3.0, 3.0 + 100.0 / 86_400.0), 4);
+    }
+
+    #[test]
+    fn time_decimals_are_capped() {
+        assert_eq!(TimeUnit::Days.decimals(3.0, 3.0 + 5.0 / 86_400.0), 4);
     }
 
     #[test]
@@ -796,6 +820,9 @@ mod tests {
 
         let plot = PositionPlot::new().with_time_unit(TimeUnit::Minutes);
         assert!((plot.time_unit.scale() - 1.0 / 60.0).abs() < 1e-12);
+
+        let plot = PositionPlot::new().with_time_unit(TimeUnit::Days);
+        assert!((plot.time_unit.scale() - 1.0 / 86_400.0).abs() < 1e-12);
     }
 
     #[test]

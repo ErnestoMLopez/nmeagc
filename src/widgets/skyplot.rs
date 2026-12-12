@@ -56,17 +56,17 @@ enum SatelliteState {
 impl SatelliteState {
     const fn marker(self) -> Marker {
         match self {
-            Self::Visible => Marker::Dot,
-            Self::Tracked => Marker::Custom('o'),
-            Self::Used => Marker::HalfBlock,
+            Self::Visible => Marker::Custom('o'),
+            Self::Tracked => Marker::Custom('●'),
+            Self::Used => Marker::Custom('■'),
         }
     }
 
     const fn glyph(self) -> &'static str {
         match self {
-            Self::Visible => "•",
-            Self::Tracked => "o",
-            Self::Used => "▄",
+            Self::Visible => "o",
+            Self::Tracked => "●",
+            Self::Used => "■",
         }
     }
 

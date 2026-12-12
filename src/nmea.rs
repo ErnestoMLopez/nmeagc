@@ -551,7 +551,7 @@ mod tests {
 
         assert_eq!(app.nav_data.time, Some(expected));
         assert_eq!(
-            app.nav_history.latitude_history(1)[0].2,
+            app.nav_history.recent(Duration::ZERO)[0].solution_type,
             SolutionType::Sps3D
         );
     }
@@ -580,7 +580,7 @@ mod tests {
             .and_utc();
         assert_eq!(app.nav_data.time, Some(expected));
         assert_eq!(
-            app.nav_history.latitude_history(1)[0].2,
+            app.nav_history.recent(Duration::ZERO)[0].solution_type,
             SolutionType::Differential
         );
     }

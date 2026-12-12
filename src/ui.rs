@@ -14,7 +14,7 @@ use crate::app::{App, AppTab};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
-use crate::widgets::position_plot::PositionPlot;
+use crate::widgets::plots::position_plot::{PositionPlot, PositionPlotData};
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
@@ -140,7 +140,9 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .block(Block::bordered().title("Skyplot").style(THEME.borders))
         .style(THEME.content)
         .with_hover(app.mouse_position);
-    let position_plots = PositionPlot::from(&*app)
+    let history = app.nav_history.recent(POSITION_PLOT_SPAN);
+    let plot_data = PositionPlotData::from_history(&history);
+    let position_plots = PositionPlot::new(&plot_data)
         .block(
             Block::bordered()
                 .title("Position plot")
@@ -368,18 +370,6 @@ impl<'a> From<&App> for SignalsMonitor<'a> {
             .collect();
 
         SignalsMonitor::new(signals)
-    }
-}
-
-impl<'a> From<&App> for PositionPlot<'a> {
-    fn from(app: &App) -> Self {
-        let sample_count = app.nav_history.span_samples(POSITION_PLOT_SPAN);
-
-        PositionPlot::from_histories(
-            app.nav_history.latitude_history(sample_count),
-            app.nav_history.longitude_history(sample_count),
-            app.nav_history.altitude_history(sample_count),
-        )
     }
 }
 

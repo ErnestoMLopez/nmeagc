@@ -1,4 +1,4 @@
 pub mod form;
-pub mod position_plot;
+pub mod plots;
 pub mod signals_monitor;
 pub mod skyplot;

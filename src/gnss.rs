@@ -356,6 +356,21 @@ pub struct NavigationHistoryEntry {
     pub solution_type: SolutionType,
 }
 
+/// One aligned sample read from the navigation history.
+#[derive(Debug, Clone, Copy)]
+pub struct NavigationHistorySample {
+    /// Elapsed time in seconds since the start of the navigation history.
+    pub elapsed: f64,
+    /// Geodetic latitude (°)
+    pub latitude: f64,
+    /// Geodetic longitude (°)
+    pub longitude: f64,
+    /// Mean-Sea-Level altitude (m)
+    pub altitude: Option<f64>,
+    /// Navigation solution type
+    pub solution_type: SolutionType,
+}
+
 impl<const N: usize> NavigationHistory<N> {
     /// Constructs a new instance of [`NavigationHistory`] with the given minimum interval between
     /// entries.
@@ -394,45 +409,26 @@ impl<const N: usize> NavigationHistory<N> {
         self.solution_type.push_back(entry.solution_type);
     }
 
-    pub fn latitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
-        self.elapsed
-            .iter()
-            .zip(self.latitude.iter())
-            .zip(self.solution_type.iter())
-            .rev()
-            .take(length)
-            .rev()
-            .map(|((&x, &y), &solution_type)| (x, y, solution_type))
-            .collect()
-    }
+    /// Returns the samples needed to cover the given time span at the configured minimum interval,
+    /// including one sample at or before the start of the span.
+    pub fn recent(&self, span: Duration) -> Vec<NavigationHistorySample> {
+        let length = self.span_samples(span);
+        let start = self.elapsed.len().saturating_sub(length);
 
-    pub fn longitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
-        self.elapsed
-            .iter()
-            .zip(self.longitude.iter())
-            .zip(self.solution_type.iter())
-            .rev()
-            .take(length)
-            .rev()
-            .map(|((&x, &y), &solution_type)| (x, y, solution_type))
-            .collect()
-    }
-
-    pub fn altitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
-        self.elapsed
-            .iter()
-            .zip(self.altitude.iter())
-            .zip(self.solution_type.iter())
-            .rev()
-            .take(length)
-            .rev()
-            .filter_map(|((&x, &y), &solution_type)| y.map(|y| (x, y, solution_type)))
+        (start..self.elapsed.len())
+            .map(|index| NavigationHistorySample {
+                elapsed: self.elapsed[index],
+                latitude: self.latitude[index],
+                longitude: self.longitude[index],
+                altitude: self.altitude[index],
+                solution_type: self.solution_type[index],
+            })
             .collect()
     }
 
     /// Returns how many history samples are needed to cover the given time span at the configured
     /// minimum interval, including one sample at or before the start of the span.
-    pub fn span_samples(&self, span: Duration) -> usize {
+    fn span_samples(&self, span: Duration) -> usize {
         let interval = self.min_interval.to_std().unwrap_or_default();
         let count = (span.as_secs_f64() / interval.as_secs_f64()).ceil() as usize;
 
@@ -545,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_history_collect_oldest_latitude() {
+    fn navigation_history_collects_the_oldest_recent_samples() {
         let mut nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
 
         let mut entry = NavigationHistoryEntry {
@@ -574,11 +570,11 @@ mod tests {
 
         nav_history.add_entry(&entry);
 
-        let lat_history = nav_history.latitude_history(2);
+        let recent = nav_history.recent(Duration::from_secs(1));
 
-        assert_eq!(lat_history.len(), 2);
-        assert_eq!((1.0, 35.0, SolutionType::Sps3D), lat_history[0]);
-        assert_eq!((2.0, 36.0, SolutionType::Sps3D), lat_history[1]);
+        assert_eq!(recent.len(), 2);
+        assert_eq!((recent[0].elapsed, recent[0].latitude), (1.0, 35.0));
+        assert_eq!((recent[1].elapsed, recent[1].latitude), (2.0, 36.0));
     }
 
     #[test]
@@ -615,20 +611,28 @@ mod tests {
 
         nav_history.add_entry(&entry);
 
+        let recent = nav_history.recent(Duration::from_secs(2));
+
+        assert_eq!(recent.len(), 3);
         assert_eq!(
-            nav_history.latitude_history(3),
-            vec![
-                (0.0, 34.0, SolutionType::Sps3D),
-                (1.0, 35.0, SolutionType::RtkFloat),
-                (2.0, 36.0, SolutionType::RtkFixed),
-            ]
+            (
+                recent[0].elapsed,
+                recent[0].latitude,
+                recent[0].solution_type
+            ),
+            (0.0, 34.0, SolutionType::Sps3D)
         );
         assert_eq!(
-            nav_history.altitude_history(3),
-            vec![
-                (0.0, 10.0, SolutionType::Sps3D),
-                (2.0, 30.0, SolutionType::RtkFixed),
-            ]
+            (recent[1].elapsed, recent[1].latitude, recent[1].altitude),
+            (1.0, 35.0, None)
+        );
+        assert_eq!(
+            (
+                recent[2].elapsed,
+                recent[2].latitude,
+                recent[2].solution_type
+            ),
+            (2.0, 36.0, SolutionType::RtkFixed)
         );
     }
 }

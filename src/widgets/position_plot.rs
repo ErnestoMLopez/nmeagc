@@ -1,13 +1,22 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect, Size};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::{Marker, line};
-use ratatui::widgets::{Axis, Block, BlockExt, Chart, Dataset, GraphType, Paragraph, Widget};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Axis, Block, BlockExt, BorderType, Borders, Chart, Dataset, GraphType, Paragraph, Widget,
+};
+use strum::{EnumIter, IntoEnumIterator};
+
+use crate::gnss::SolutionType;
 
 pub struct PositionPlot<'a> {
     latitude_history: Vec<(f64, f64)>,
+    latitude_solution_status: Vec<SolutionStatus>,
     longitude_history: Vec<(f64, f64)>,
+    longitude_solution_status: Vec<SolutionStatus>,
     altitude_history: Vec<(f64, f64)>,
+    altitude_solution_status: Vec<SolutionStatus>,
     time_unit: TimeUnit,
     altitude_unit: AltitudeUnit,
     block: Option<Block<'a>>,
@@ -15,14 +24,17 @@ pub struct PositionPlot<'a> {
 }
 
 /// Maximum multiple of the nominal sample interval that is still connected by a line.
-const ALTITUDE_GAP_FACTOR: f64 = 1.5;
+const GAP_FACTOR: f64 = 1.5;
 
 impl<'a> PositionPlot<'a> {
     pub fn new() -> Self {
         Self {
             latitude_history: Vec::new(),
+            latitude_solution_status: Vec::new(),
             longitude_history: Vec::new(),
+            longitude_solution_status: Vec::new(),
             altitude_history: Vec::new(),
+            altitude_solution_status: Vec::new(),
             time_unit: TimeUnit::Seconds,
             altitude_unit: AltitudeUnit::Meters,
             block: None,
@@ -33,19 +45,19 @@ impl<'a> PositionPlot<'a> {
     /// Builds a plot from histories whose time axis is in seconds and whose altitude is in meters,
     /// selecting the display units from the largest value in each dataset.
     pub fn from_histories(
-        latitude_history: Vec<(f64, f64)>,
-        longitude_history: Vec<(f64, f64)>,
-        altitude_history: Vec<(f64, f64)>,
+        latitude_history: Vec<(f64, f64, SolutionType)>,
+        longitude_history: Vec<(f64, f64, SolutionType)>,
+        altitude_history: Vec<(f64, f64, SolutionType)>,
     ) -> Self {
         let max_time = [&latitude_history, &longitude_history, &altitude_history]
             .into_iter()
             .flatten()
-            .map(|&(x, _)| x.abs())
+            .map(|&(x, _, _)| x.abs())
             .filter(|x| x.is_finite())
             .fold(0.0, f64::max);
         let max_alt = altitude_history
             .iter()
-            .map(|&(_, y)| y.abs())
+            .map(|&(_, y, _)| y.abs())
             .filter(|y| y.is_finite())
             .fold(0.0, f64::max);
 
@@ -63,18 +75,18 @@ impl<'a> PositionPlot<'a> {
             ))
     }
 
-    fn with_latitude_plot(mut self, lat_history: Vec<(f64, f64)>) -> Self {
-        self.latitude_history = finite_history(lat_history);
+    fn with_latitude_plot(mut self, lat_history: Vec<(f64, f64, SolutionType)>) -> Self {
+        (self.latitude_history, self.latitude_solution_status) = parse_history(lat_history);
         self
     }
 
-    fn with_longitude_plot(mut self, lon_history: Vec<(f64, f64)>) -> Self {
-        self.longitude_history = finite_history(lon_history);
+    fn with_longitude_plot(mut self, lon_history: Vec<(f64, f64, SolutionType)>) -> Self {
+        (self.longitude_history, self.longitude_solution_status) = parse_history(lon_history);
         self
     }
 
-    fn with_altitude_plot(mut self, alt_history: Vec<(f64, f64)>) -> Self {
-        self.altitude_history = finite_history(alt_history);
+    fn with_altitude_plot(mut self, alt_history: Vec<(f64, f64, SolutionType)>) -> Self {
+        (self.altitude_history, self.altitude_solution_status) = parse_history(alt_history);
         self
     }
 
@@ -121,37 +133,40 @@ impl<'a> PositionPlot<'a> {
     }
 
     fn series(&self) -> [Series<'_>; 3] {
-        let altitude_max_gap = self
+        let max_gap = self
             .nominal_interval()
-            .map(|interval| interval * ALTITUDE_GAP_FACTOR);
-        let altitude_min_y_pad = unit_span(self.altitude_unit.decimals());
+            .map(|interval| interval * GAP_FACTOR);
+        let altitude_min_y_pad = 10f64.powi(-(self.altitude_unit.decimals() as i32));
 
         [
             Series {
                 data: self.latitude_history.as_slice(),
+                status: self.latitude_solution_status.as_slice(),
                 name: "Latitude",
                 y_title: "Lat [°]",
                 y_decimals: 1,
                 min_y_pad: 1e-6,
-                max_gap: None,
+                max_gap,
                 show_x_axis: false,
             },
             Series {
                 data: self.longitude_history.as_slice(),
+                status: self.longitude_solution_status.as_slice(),
                 name: "Longitude",
                 y_title: "Lon [°]",
                 y_decimals: 1,
                 min_y_pad: 1e-6,
-                max_gap: None,
+                max_gap,
                 show_x_axis: false,
             },
             Series {
                 data: self.altitude_history.as_slice(),
+                status: self.altitude_solution_status.as_slice(),
                 name: "Altitude",
                 y_title: self.altitude_unit.title(),
                 y_decimals: self.altitude_unit.decimals(),
                 min_y_pad: altitude_min_y_pad,
-                max_gap: altitude_max_gap,
+                max_gap,
                 show_x_axis: true,
             },
         ]
@@ -171,7 +186,11 @@ impl<'a> PositionPlot<'a> {
             .bounds([bounds.x_min, bounds.x_max]);
         let x_axis = if series.show_x_axis {
             let span_seconds = (bounds.x_max - bounds.x_min) / self.time_unit.scale();
-            let title = format!("{} (span: {span_seconds:.0} s)", self.time_unit.title());
+            let title = format!(
+                "{} (span: {})",
+                self.time_unit.title(),
+                format_span(span_seconds)
+            );
             let labels = [
                 format!("{:.*}", time_decimals, bounds.x_min),
                 format!("{:.*}", time_decimals, (bounds.x_min + bounds.x_max) / 2.0),
@@ -233,6 +252,28 @@ impl<'a> PositionPlot<'a> {
             .style(self.style)
             .render(line_area, buf);
     }
+
+    fn render_legend(&self, area: Rect, buf: &mut Buffer) {
+        let legend = Line::from_iter(SolutionStatus::iter().enumerate().flat_map(
+            |(index, solution_status)| {
+                let separator = (index > 0).then_some(Span::raw("    "));
+                let symbol = Span::styled("■", self.style.fg(Color::from(solution_status)));
+                let label = Span::styled(format!(" {}", solution_status.label()), self.style);
+
+                [separator, Some(symbol), Some(label)].into_iter().flatten()
+            },
+        ))
+        .centered();
+
+        Paragraph::new(legend)
+            .block(
+                Block::new()
+                    .border_type(BorderType::LightDoubleDashed)
+                    .borders(Borders::TOP),
+            )
+            .style(self.style)
+            .render(area, buf);
+    }
 }
 
 impl Default for PositionPlot<'_> {
@@ -244,15 +285,28 @@ impl Default for PositionPlot<'_> {
 impl<'a> Widget for PositionPlot<'a> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let widget_area = self.block.inner_if_some(area);
-
         self.block.as_ref().render(area, buf);
 
-        let layout = Layout::vertical([Constraint::Ratio(1, 3); 3]);
-        let areas: [Rect; 3] = widget_area.layout(&layout);
         let series = self.series();
 
+        let (charts_area, legend_area) = if widget_area.height < 8 {
+            (widget_area, None)
+        } else {
+            let layout = Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]);
+            let [charts_area, legend_area] = layout.areas(widget_area);
+
+            (charts_area, Some(legend_area))
+        };
+
+        if let Some(legend_area) = legend_area {
+            self.render_legend(legend_area, buf);
+        }
+
+        let layout = Layout::vertical([Constraint::Ratio(1, 3); 3]);
+        let areas: [Rect; 3] = charts_area.layout(&layout);
+
         let Some(x_bounds) = PlotBounds::x_bounds(&series, self.time_unit.scale()) else {
-            self.render_placeholder(widget_area, buf, "Waiting for position data...");
+            self.render_placeholder(charts_area, buf, "Waiting for position data...");
             return;
         };
 
@@ -289,6 +343,7 @@ impl<'a> Widget for PositionPlot<'a> {
 
 struct Series<'a> {
     data: &'a [(f64, f64)],
+    status: &'a [SolutionStatus],
     name: &'a str,
     y_title: &'a str,
     y_decimals: usize,
@@ -298,39 +353,42 @@ struct Series<'a> {
 }
 
 impl<'a> Series<'a> {
-    /// Builds one dataset per contiguous run, so gaps larger than `max_gap` are not connected.
+    /// Builds one dataset per contiguous run of the same solution status, split when the status
+    /// changes or the gap between samples exceeds `max_gap`.
     fn datasets(&self) -> Vec<Dataset<'a>> {
-        let data = self.data;
-        let runs: Vec<&'a [(f64, f64)]> = match self.max_gap {
-            Some(max_gap) => {
-                let mut runs = Vec::new();
-                let mut start = 0;
+        if self.data.is_empty() {
+            return Vec::new();
+        }
 
-                for (index, pair) in data.windows(2).enumerate() {
-                    if pair[1].0 - pair[0].0 > max_gap {
-                        runs.push(&data[start..=index]);
-                        start = index + 1;
-                    }
-                }
+        debug_assert_eq!(self.data.len(), self.status.len());
 
-                if start < data.len() {
-                    runs.push(&data[start..]);
-                }
+        let mut datasets = Vec::new();
+        let mut start = 0;
 
-                runs
+        for index in 1..self.data.len() {
+            let status_changed = self.status[index] != self.status[start];
+            let gap = self
+                .max_gap
+                .is_some_and(|max_gap| self.data[index].0 - self.data[index - 1].0 > max_gap);
+
+            if status_changed || gap {
+                datasets.push(self.dataset(start, index));
+                start = index;
             }
-            None => vec![data],
-        };
+        }
 
-        runs.into_iter()
-            .map(|run| {
-                Dataset::default()
-                    .data(run)
-                    .marker(Marker::Braille)
-                    .graph_type(GraphType::Line)
-                    .red()
-            })
-            .collect()
+        datasets.push(self.dataset(start, self.data.len()));
+        datasets
+    }
+
+    fn dataset(&self, start: usize, end: usize) -> Dataset<'a> {
+        let solution_status = self.status[start];
+
+        Dataset::default()
+            .data(&self.data[start..end])
+            .marker(Marker::from(solution_status))
+            .graph_type(GraphType::Line)
+            .fg(Color::from(solution_status))
     }
 
     fn y_labels(&self, bounds: PlotBounds, width: usize) -> [String; 2] {
@@ -355,30 +413,62 @@ impl<'a> Series<'a> {
 }
 
 /// Converts a history whose x axis is in seconds into the given time unit.
-fn scale_time(history: Vec<(f64, f64)>, unit: TimeUnit) -> Vec<(f64, f64)> {
+fn scale_time(
+    history: Vec<(f64, f64, SolutionType)>,
+    unit: TimeUnit,
+) -> Vec<(f64, f64, SolutionType)> {
     history
         .into_iter()
-        .map(|(seconds, value)| (seconds * unit.scale(), value))
+        .map(|(seconds, value, solution_type)| (seconds * unit.scale(), value, solution_type))
         .collect()
 }
 
 /// Converts an altitude history to the given altitude unit
-fn scale_altitude(history: Vec<(f64, f64)>, unit: AltitudeUnit) -> Vec<(f64, f64)> {
+fn scale_altitude(
+    history: Vec<(f64, f64, SolutionType)>,
+    unit: AltitudeUnit,
+) -> Vec<(f64, f64, SolutionType)> {
     history
         .into_iter()
-        .map(|(x, y)| (x, y * unit.scale()))
+        .map(|(x, y, solution_type)| (x, y * unit.scale(), solution_type))
         .collect()
 }
 
-/// Span covered by the last displayed digit for the given number of decimals.
-fn unit_span(decimals: usize) -> f64 {
-    10f64.powi(-(decimals as i32))
+/// Removes samples with non-finite coordinates so that they cannot corrupt the plot bounds, keeping
+/// each solution status aligned with its sample.
+fn parse_history(history: Vec<(f64, f64, SolutionType)>) -> (Vec<(f64, f64)>, Vec<SolutionStatus>) {
+    history
+        .into_iter()
+        .filter(|(x, y, _)| x.is_finite() && y.is_finite())
+        .map(|(x, y, solution_type)| ((x, y), SolutionStatus::from(solution_type)))
+        .unzip()
 }
 
-/// Removes samples with non-finite coordinates so that they cannot corrupt the plot bounds.
-fn finite_history(mut history: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    history.retain(|(x, y)| x.is_finite() && y.is_finite());
-    history
+fn format_span(span_seconds: f64) -> String {
+    if span_seconds > 3600.0 {
+        let hours = span_seconds.div_euclid(3600.0) as i32;
+        let seconds = span_seconds.rem_euclid(3600.0) as i32;
+        if seconds > 60 {
+            let minutes = seconds / 60;
+            let seconds = seconds % 60;
+            format!("{} h {} m {} s", hours, minutes, seconds)
+        } else if seconds > 0 {
+            format!("{} h {} s", hours, seconds)
+        } else {
+            format!("{} h", hours)
+        }
+    } else if span_seconds > 60.0 {
+        let minutes = span_seconds.div_euclid(60.0) as i32;
+        let seconds = span_seconds.rem_euclid(60.0) as i32;
+        if seconds > 0 {
+            format!("{} m {} s", minutes, seconds)
+        } else {
+            format!("{} m", minutes)
+        }
+    } else {
+        let seconds = span_seconds as i32;
+        format!("{} s", seconds)
+    }
 }
 
 /// Unit used to display the time axis.
@@ -539,10 +629,77 @@ impl PlotBounds {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
+enum SolutionStatus {
+    Sps,
+    Rtk,
+    Filtered,
+    Propagated,
+    Manual,
+    Invalid,
+}
+
+impl SolutionStatus {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Sps => "SPS",
+            Self::Rtk => "RTK",
+            Self::Filtered => "Filtered",
+            Self::Propagated => "Propagated",
+            Self::Manual => "Manual",
+            Self::Invalid => "Invalid",
+        }
+    }
+}
+
+impl From<SolutionType> for SolutionStatus {
+    fn from(solution_type: SolutionType) -> Self {
+        match solution_type {
+            SolutionType::Invalid => Self::Invalid,
+            SolutionType::Sps2D => Self::Sps,
+            SolutionType::Sps3D => Self::Sps,
+            SolutionType::Pps => Self::Filtered,
+            SolutionType::RtkFixed => Self::Rtk,
+            SolutionType::RtkFloat => Self::Rtk,
+            SolutionType::Differential => Self::Rtk,
+            SolutionType::Extrapolated => Self::Propagated,
+            SolutionType::Manual => Self::Manual,
+            SolutionType::Simulated => Self::Sps,
+        }
+    }
+}
+
+impl From<SolutionStatus> for Color {
+    fn from(solution_status: SolutionStatus) -> Self {
+        match solution_status {
+            SolutionStatus::Sps => Self::White,
+            SolutionStatus::Rtk => Self::LightGreen,
+            SolutionStatus::Filtered => Self::Cyan,
+            SolutionStatus::Propagated => Self::DarkGray,
+            SolutionStatus::Manual => Self::Magenta,
+            SolutionStatus::Invalid => Self::Red,
+        }
+    }
+}
+
+impl From<SolutionStatus> for Marker {
+    fn from(solution_status: SolutionStatus) -> Self {
+        match solution_status {
+            SolutionStatus::Sps => Self::Braille,
+            SolutionStatus::Rtk => Self::Braille,
+            SolutionStatus::Filtered => Self::Braille,
+            SolutionStatus::Propagated => Self::Dot,
+            SolutionStatus::Manual => Self::Custom('o'),
+            SolutionStatus::Invalid => Self::Custom('x'),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Styled;
 
     use super::*;
 
@@ -556,9 +713,14 @@ mod tests {
         assert_eq!(bounds.y_max, 53.1);
     }
 
+    fn typed(data: &[(f64, f64)], solution_type: SolutionType) -> Vec<(f64, f64, SolutionType)> {
+        data.iter().map(|&(x, y)| (x, y, solution_type)).collect()
+    }
+
     fn series(data: &[(f64, f64)]) -> Series<'_> {
         Series {
             data,
+            status: &[],
             name: "",
             y_title: "",
             y_decimals: 1,
@@ -568,8 +730,14 @@ mod tests {
         }
     }
 
-    fn series_with_gap(data: &[(f64, f64)], max_gap: Option<f64>) -> Series<'_> {
+    fn series_with_statuses<'a>(
+        data: &'a [(f64, f64)],
+        solution_statuses: &'a [SolutionStatus],
+        max_gap: Option<f64>,
+    ) -> Series<'a> {
         Series {
+            data,
+            status: solution_statuses,
             max_gap,
             ..series(data)
         }
@@ -578,18 +746,22 @@ mod tests {
     #[test]
     fn non_finite_samples_are_filtered() {
         let plot = PositionPlot::new().with_latitude_plot(vec![
-            (0.0, f64::NAN),
-            (1.0, 53.0),
-            (f64::INFINITY, 53.1),
-            (2.0, f64::NEG_INFINITY),
+            (0.0, f64::NAN, SolutionType::Sps3D),
+            (1.0, 53.0, SolutionType::Sps3D),
+            (f64::INFINITY, 53.1, SolutionType::RtkFixed),
+            (2.0, f64::NEG_INFINITY, SolutionType::RtkFloat),
         ]);
 
         assert_eq!(plot.latitude_history, vec![(1.0, 53.0)]);
+        assert_eq!(plot.latitude_solution_status, vec![SolutionStatus::Sps]);
     }
 
     #[test]
     fn nominal_interval_is_the_smallest_positive_spacing() {
-        let plot = PositionPlot::new().with_latitude_plot(vec![(0.0, 1.0), (1.0, 2.0), (3.0, 3.0)]);
+        let plot = PositionPlot::new().with_latitude_plot(typed(
+            &[(0.0, 1.0), (1.0, 2.0), (3.0, 3.0)],
+            SolutionType::Sps3D,
+        ));
 
         assert_eq!(plot.nominal_interval(), Some(1.0));
     }
@@ -597,29 +769,141 @@ mod tests {
     #[test]
     fn datasets_split_on_large_gaps() {
         let data = [(0.0, 1.0), (1.0, 2.0), (5.0, 3.0), (6.0, 4.0)];
+        let statuses = [SolutionStatus::Sps; 4];
 
-        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 2);
+        assert_eq!(
+            series_with_statuses(&data, &statuses, Some(1.5))
+                .datasets()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn datasets_split_on_solution_status_changes() {
+        let data = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)];
+        let statuses = [
+            SolutionStatus::Sps,
+            SolutionStatus::Sps,
+            SolutionStatus::Rtk,
+            SolutionStatus::Rtk,
+        ];
+
+        assert_eq!(
+            series_with_statuses(&data, &statuses, Some(1.5))
+                .datasets()
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn datasets_keep_contiguous_data_together() {
         let data = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)];
+        let statuses = [SolutionStatus::Sps; 3];
 
-        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 1);
+        assert_eq!(
+            series_with_statuses(&data, &statuses, Some(1.5))
+                .datasets()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn datasets_without_a_gap_threshold_are_not_split() {
         let data = [(0.0, 1.0), (10.0, 2.0)];
+        let statuses = [SolutionStatus::Sps; 2];
 
-        assert_eq!(series_with_gap(&data, None).datasets().len(), 1);
+        assert_eq!(
+            series_with_statuses(&data, &statuses, None)
+                .datasets()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn datasets_keep_single_samples() {
         let data = [(0.0, 1.0)];
+        let statuses = [SolutionStatus::Sps];
 
-        assert_eq!(series_with_gap(&data, Some(1.5)).datasets().len(), 1);
+        assert_eq!(
+            series_with_statuses(&data, &statuses, Some(1.5))
+                .datasets()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn datasets_use_the_solution_status_style() {
+        let data = [(0.0, 1.0), (1.0, 2.0)];
+        let statuses = [SolutionStatus::Invalid, SolutionStatus::Sps];
+
+        let datasets = series_with_statuses(&data, &statuses, None).datasets();
+
+        assert_eq!(
+            Styled::style(&datasets[0]).fg,
+            Some(Color::from(SolutionStatus::Invalid))
+        );
+        assert_eq!(
+            Styled::style(&datasets[1]).fg,
+            Some(Color::from(SolutionStatus::Sps))
+        );
+    }
+
+    #[test]
+    fn solution_statuses_have_distinct_colors() {
+        let colors: Vec<Color> = SolutionStatus::iter().map(Color::from).collect();
+
+        for (index, color) in colors.iter().enumerate() {
+            assert!(!colors[index + 1..].contains(color));
+        }
+    }
+
+    #[test]
+    fn solution_types_are_grouped_into_solution_statuses() {
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Sps2D),
+            SolutionStatus::Sps
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Sps3D),
+            SolutionStatus::Sps
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Simulated),
+            SolutionStatus::Sps
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::RtkFixed),
+            SolutionStatus::Rtk
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::RtkFloat),
+            SolutionStatus::Rtk
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Differential),
+            SolutionStatus::Rtk
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Pps),
+            SolutionStatus::Filtered
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Extrapolated),
+            SolutionStatus::Propagated
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Manual),
+            SolutionStatus::Manual
+        );
+        assert_eq!(
+            SolutionStatus::from(SolutionType::Invalid),
+            SolutionStatus::Invalid
+        );
     }
 
     #[test]
@@ -716,36 +1000,36 @@ mod tests {
     #[test]
     fn units_are_selected_from_the_largest_values() {
         let short = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (40.0, 53.1)],
-            vec![(0.0, -150.0), (40.0, -150.1)],
-            vec![(0.0, 50.0), (40.0, 60.0)],
+            typed(&[(0.0, 53.0), (40.0, 53.1)], SolutionType::Sps3D),
+            typed(&[(0.0, -150.0), (40.0, -150.1)], SolutionType::Sps3D),
+            typed(&[(0.0, 50.0), (40.0, 60.0)], SolutionType::Sps3D),
         );
 
         assert_eq!(short.time_unit, TimeUnit::Seconds);
         assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
 
         let medium = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (61.0, 53.1)],
-            vec![(0.0, -150.0), (61.0, -150.1)],
-            vec![(0.0, 50.0), (61.0, 60.0)],
+            typed(&[(0.0, 53.0), (61.0, 53.1)], SolutionType::Sps3D),
+            typed(&[(0.0, -150.0), (61.0, -150.1)], SolutionType::Sps3D),
+            typed(&[(0.0, 50.0), (61.0, 60.0)], SolutionType::Sps3D),
         );
 
         assert_eq!(medium.time_unit, TimeUnit::Minutes);
         assert_eq!(medium.altitude_unit, AltitudeUnit::Meters);
 
         let long = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (3601.0, 53.1)],
-            vec![(0.0, -150.0), (3601.0, -150.1)],
-            vec![(0.0, 50.0), (3601.0, 1500.0)],
+            typed(&[(0.0, 53.0), (3601.0, 53.1)], SolutionType::Sps3D),
+            typed(&[(0.0, -150.0), (3601.0, -150.1)], SolutionType::Sps3D),
+            typed(&[(0.0, 50.0), (3601.0, 1500.0)], SolutionType::Sps3D),
         );
 
         assert_eq!(long.time_unit, TimeUnit::Hours);
         assert_eq!(long.altitude_unit, AltitudeUnit::Kilometers);
 
         let very_long = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (86_401.0, 53.1)],
-            vec![(0.0, -150.0), (86_401.0, -150.1)],
-            vec![(0.0, 50.0), (86_401.0, 60.0)],
+            typed(&[(0.0, 53.0), (86_401.0, 53.1)], SolutionType::Sps3D),
+            typed(&[(0.0, -150.0), (86_401.0, -150.1)], SolutionType::Sps3D),
+            typed(&[(0.0, 50.0), (86_401.0, 60.0)], SolutionType::Sps3D),
         );
 
         assert_eq!(very_long.time_unit, TimeUnit::Days);
@@ -755,9 +1039,9 @@ mod tests {
     #[test]
     fn from_histories_converts_to_the_selected_units() {
         let plot = PositionPlot::from_histories(
-            vec![(0.0, 53.0), (7200.0, 53.1)],
-            vec![(0.0, -150.0), (7200.0, -150.1)],
-            vec![(0.0, 500.0), (7200.0, 2000.0)],
+            typed(&[(0.0, 53.0), (7200.0, 53.1)], SolutionType::Sps3D),
+            typed(&[(0.0, -150.0), (7200.0, -150.1)], SolutionType::Sps3D),
+            typed(&[(0.0, 500.0), (7200.0, 2000.0)], SolutionType::Sps3D),
         );
 
         assert_eq!(plot.latitude_history, vec![(0.0, 53.0), (2.0, 53.1)]);
@@ -829,9 +1113,9 @@ mod tests {
     fn plots_share_an_aligned_y_axis() {
         let rendered = render_to_string(
             PositionPlot::new()
-                .with_latitude_plot(vec![(0.0, 53.0), (1.0, 53.1)])
-                .with_longitude_plot(vec![(0.0, -150.0), (1.0, -150.1)])
-                .with_altitude_plot(vec![(0.0, 0.1), (1.0, 0.2)]),
+                .with_latitude_plot(typed(&[(0.0, 53.0), (1.0, 53.1)], SolutionType::Sps3D))
+                .with_longitude_plot(typed(&[(0.0, -150.0), (1.0, -150.1)], SolutionType::Sps3D))
+                .with_altitude_plot(typed(&[(0.0, 0.1), (1.0, 0.2)], SolutionType::Sps3D)),
             40,
             24,
         );
@@ -852,7 +1136,7 @@ mod tests {
 
     #[test]
     fn only_the_bottom_plot_renders_the_time_axis() {
-        let history = vec![(0.0, 1.0), (1.0, 2.0)];
+        let history = typed(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
         let rendered = render_to_string(
             PositionPlot::new()
                 .with_latitude_plot(history.clone())
@@ -867,7 +1151,7 @@ mod tests {
 
     #[test]
     fn every_plot_renders_an_axis_line() {
-        let history = vec![(0.0, 1.0), (1.0, 2.0)];
+        let history = typed(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
         let rendered = render_to_string(
             PositionPlot::new()
                 .with_latitude_plot(history.clone())
@@ -880,6 +1164,60 @@ mod tests {
         let axis_rows = rendered.lines().filter(|line| line.contains('─')).count();
 
         assert_eq!(axis_rows, 3);
+    }
+
+    #[test]
+    fn legend_lists_all_solution_statuses_inside_the_block() {
+        let history = vec![
+            (0.0, 1.0, SolutionType::Sps3D),
+            (1.0, 2.0, SolutionType::Sps3D),
+            (2.0, 3.0, SolutionType::RtkFixed),
+        ];
+        let rendered = render_to_string(
+            PositionPlot::new()
+                .with_latitude_plot(history.clone())
+                .with_longitude_plot(history.clone())
+                .with_altitude_plot(history)
+                .block(Block::new().borders(Borders::ALL)),
+            100,
+            24,
+        );
+
+        for solution_status in SolutionStatus::iter() {
+            assert!(
+                rendered.contains(solution_status.label()),
+                "missing legend entry for {}",
+                solution_status.label()
+            );
+        }
+        assert!(rendered.contains('╌'));
+    }
+
+    #[test]
+    fn legend_is_rendered_without_data() {
+        let rendered = render_to_string(PositionPlot::new(), 100, 24);
+
+        assert!(rendered.contains("Invalid"));
+        assert!(rendered.contains("SPS"));
+        assert!(rendered.contains("Propagated"));
+    }
+
+    #[test]
+    fn legend_is_skipped_in_short_areas() {
+        let history = vec![
+            (0.0, 1.0, SolutionType::Sps3D),
+            (1.0, 2.0, SolutionType::Sps3D),
+        ];
+        let rendered = render_to_string(
+            PositionPlot::new()
+                .with_latitude_plot(history.clone())
+                .with_longitude_plot(history.clone())
+                .with_altitude_plot(history),
+            60,
+            6,
+        );
+
+        assert!(!rendered.contains("3D"));
     }
 
     #[test]

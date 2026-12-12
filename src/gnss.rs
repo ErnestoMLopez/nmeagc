@@ -149,7 +149,7 @@ impl GnssSignal {
 }
 
 /// Navigation solution type.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, EnumIter)]
 pub enum SolutionType {
     #[default]
     Invalid,
@@ -162,6 +162,23 @@ pub enum SolutionType {
     Extrapolated,
     Manual,
     Simulated,
+}
+
+impl SolutionType {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Invalid => "Invalid",
+            Self::Sps2D => "2D",
+            Self::Sps3D => "3D",
+            Self::Pps => "PPS",
+            Self::RtkFixed => "RTK fixed",
+            Self::RtkFloat => "RTK float",
+            Self::Differential => "DGPS",
+            Self::Extrapolated => "Extrapolated",
+            Self::Manual => "Manual",
+            Self::Simulated => "Simulated",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -319,6 +336,8 @@ pub struct NavigationHistory<const N: usize> {
     longitude: Box<FixedCircularBuffer<f64, N>>,
     /// Mean-Sea-Level altitude (m)
     altitude: Box<FixedCircularBuffer<Option<f64>, N>>,
+    /// Navigation solution type
+    solution_type: Box<FixedCircularBuffer<SolutionType, N>>,
     /// Minimum time between recorded entries.
     min_interval: TimeDelta,
 }
@@ -333,6 +352,8 @@ pub struct NavigationHistoryEntry {
     pub longitude: f64,
     /// Mean-Sea-Level altitude (m)
     pub altitude: Option<f64>,
+    /// Navigation solution type
+    pub solution_type: SolutionType,
 }
 
 impl<const N: usize> NavigationHistory<N> {
@@ -345,6 +366,7 @@ impl<const N: usize> NavigationHistory<N> {
             latitude: FixedCircularBuffer::<f64, N>::boxed(),
             longitude: FixedCircularBuffer::<f64, N>::boxed(),
             altitude: FixedCircularBuffer::<Option<f64>, N>::boxed(),
+            solution_type: FixedCircularBuffer::<SolutionType, N>::boxed(),
             min_interval: TimeDelta::from_std(min_interval).unwrap_or(TimeDelta::seconds(1)),
         }
     }
@@ -369,38 +391,42 @@ impl<const N: usize> NavigationHistory<N> {
         self.latitude.push_back(entry.latitude);
         self.longitude.push_back(entry.longitude);
         self.altitude.push_back(entry.altitude);
+        self.solution_type.push_back(entry.solution_type);
     }
 
-    pub fn latitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+    pub fn latitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
         self.elapsed
             .iter()
             .zip(self.latitude.iter())
+            .zip(self.solution_type.iter())
             .rev()
             .take(length)
             .rev()
-            .map(|(&x, &y)| (x, y))
+            .map(|((&x, &y), &solution_type)| (x, y, solution_type))
             .collect()
     }
 
-    pub fn longitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+    pub fn longitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
         self.elapsed
             .iter()
             .zip(self.longitude.iter())
+            .zip(self.solution_type.iter())
             .rev()
             .take(length)
             .rev()
-            .map(|(&x, &y)| (x, y))
+            .map(|((&x, &y), &solution_type)| (x, y, solution_type))
             .collect()
     }
 
-    pub fn altitude_history(&self, length: usize) -> Vec<(f64, f64)> {
+    pub fn altitude_history(&self, length: usize) -> Vec<(f64, f64, SolutionType)> {
         self.elapsed
             .iter()
             .zip(self.altitude.iter())
+            .zip(self.solution_type.iter())
             .rev()
             .take(length)
             .rev()
-            .filter_map(|(&x, &y)| Some(x).zip(y))
+            .filter_map(|((&x, &y), &solution_type)| y.map(|y| (x, y, solution_type)))
             .collect()
     }
 
@@ -527,6 +553,7 @@ mod tests {
             latitude: 34.0,
             longitude: -150.0,
             altitude: Some(10.0),
+            solution_type: SolutionType::Sps3D,
         };
 
         nav_history.add_entry(&entry);
@@ -550,7 +577,58 @@ mod tests {
         let lat_history = nav_history.latitude_history(2);
 
         assert_eq!(lat_history.len(), 2);
-        assert_eq!((1.0, 35.0), lat_history[0]);
-        assert_eq!((2.0, 36.0), lat_history[1]);
+        assert_eq!((1.0, 35.0, SolutionType::Sps3D), lat_history[0]);
+        assert_eq!((2.0, 36.0, SolutionType::Sps3D), lat_history[1]);
+    }
+
+    #[test]
+    fn navigation_history_keeps_solution_types_aligned() {
+        let mut nav_history = NavigationHistory::<4>::new(Duration::from_secs(1));
+
+        let mut entry = NavigationHistoryEntry {
+            time: DateTime::from_timestamp(1, 0).unwrap(),
+            latitude: 34.0,
+            longitude: -150.0,
+            altitude: Some(10.0),
+            solution_type: SolutionType::Sps3D,
+        };
+
+        nav_history.add_entry(&entry);
+
+        entry.time = entry
+            .time
+            .checked_add_signed(TimeDelta::seconds(1))
+            .unwrap();
+        entry.latitude += 1.0;
+        entry.altitude = None;
+        entry.solution_type = SolutionType::RtkFloat;
+
+        nav_history.add_entry(&entry);
+
+        entry.time = entry
+            .time
+            .checked_add_signed(TimeDelta::seconds(1))
+            .unwrap();
+        entry.latitude += 1.0;
+        entry.altitude = Some(30.0);
+        entry.solution_type = SolutionType::RtkFixed;
+
+        nav_history.add_entry(&entry);
+
+        assert_eq!(
+            nav_history.latitude_history(3),
+            vec![
+                (0.0, 34.0, SolutionType::Sps3D),
+                (1.0, 35.0, SolutionType::RtkFloat),
+                (2.0, 36.0, SolutionType::RtkFixed),
+            ]
+        );
+        assert_eq!(
+            nav_history.altitude_history(3),
+            vec![
+                (0.0, 10.0, SolutionType::Sps3D),
+                (2.0, 30.0, SolutionType::RtkFixed),
+            ]
+        );
     }
 }

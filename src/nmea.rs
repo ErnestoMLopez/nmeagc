@@ -130,11 +130,13 @@ impl From<nmea::sentences::GnssType> for Gnss {
     }
 }
 
-impl TryFrom<(DateTime<Utc>, &nmea::sentences::GgaData)> for NavigationHistoryEntry {
+impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GgaData)> for NavigationHistoryEntry {
     type Error = ();
 
-    fn try_from(value: (DateTime<Utc>, &nmea::sentences::GgaData)) -> Result<Self, Self::Error> {
-        let (time, gga) = value;
+    fn try_from(
+        value: (DateTime<Utc>, SolutionType, &nmea::sentences::GgaData),
+    ) -> Result<Self, Self::Error> {
+        let (time, solution_type, gga) = value;
         let latitude = gga.latitude.ok_or(())?;
         let longitude = gga.longitude.ok_or(())?;
         let altitude = gga.altitude.map(f64::from);
@@ -144,15 +146,18 @@ impl TryFrom<(DateTime<Utc>, &nmea::sentences::GgaData)> for NavigationHistoryEn
             latitude,
             longitude,
             altitude,
+            solution_type,
         })
     }
 }
 
-impl TryFrom<(DateTime<Utc>, &nmea::sentences::GnsData)> for NavigationHistoryEntry {
+impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GnsData)> for NavigationHistoryEntry {
     type Error = ();
 
-    fn try_from(value: (DateTime<Utc>, &nmea::sentences::GnsData)) -> Result<Self, Self::Error> {
-        let (time, gns) = value;
+    fn try_from(
+        value: (DateTime<Utc>, SolutionType, &nmea::sentences::GnsData),
+    ) -> Result<Self, Self::Error> {
+        let (time, solution_type, gns) = value;
         let latitude = gns.lat.ok_or(())?;
         let longitude = gns.lon.ok_or(())?;
         let altitude = gns.alt.map(f64::from);
@@ -162,6 +167,7 @@ impl TryFrom<(DateTime<Utc>, &nmea::sentences::GnsData)> for NavigationHistoryEn
             latitude,
             longitude,
             altitude,
+            solution_type,
         })
     }
 }
@@ -189,7 +195,7 @@ impl App {
         );
 
         if let Some(time) = self.nav_data.time
-            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, gga))
+            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gga))
         {
             self.nav_history.add_entry(&nav_entry);
         }
@@ -219,7 +225,7 @@ impl App {
             .update_altitude(gns.alt.map(f64::from), gns.geoid_separation.map(f64::from));
 
         if let Some(time) = self.nav_data.time
-            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, gns))
+            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gns))
         {
             self.nav_history.add_entry(&nav_entry);
         }
@@ -544,6 +550,10 @@ mod tests {
             .and_utc();
 
         assert_eq!(app.nav_data.time, Some(expected));
+        assert_eq!(
+            app.nav_history.latitude_history(1)[0].2,
+            SolutionType::Sps3D
+        );
     }
 
     #[test]
@@ -569,6 +579,10 @@ mod tests {
             .unwrap()
             .and_utc();
         assert_eq!(app.nav_data.time, Some(expected));
+        assert_eq!(
+            app.nav_history.latitude_history(1)[0].2,
+            SolutionType::Differential
+        );
     }
 
     #[test]

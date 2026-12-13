@@ -8,11 +8,8 @@ use ratatui::widgets::{
 };
 use strum::IntoEnumIterator;
 
-use super::{SeriesData, SolutionStatus, gap_threshold};
+use super::{SeriesData, SolutionStatus};
 use crate::gnss::NavigationHistorySample;
-
-/// Maximum multiple of the nominal sample interval that is still connected by a line.
-const GAP_FACTOR: f64 = 1.5;
 
 pub struct PositionPlotData {
     latitude: SeriesData,
@@ -42,28 +39,19 @@ impl PositionPlotData {
         let altitude_unit = AltitudeUnit::from_max_meters(max_altitude);
         let time_scale = time_unit.scale();
         let altitude_scale = altitude_unit.scale();
-        let max_gap = gap_threshold(history, GAP_FACTOR);
 
         Self {
-            latitude: SeriesData::from_samples(
-                history,
-                |sample| Some((sample.elapsed * time_scale, sample.latitude)),
-                max_gap,
-            ),
-            longitude: SeriesData::from_samples(
-                history,
-                |sample| Some((sample.elapsed * time_scale, sample.longitude)),
-                max_gap,
-            ),
-            altitude: SeriesData::from_samples(
-                history,
-                |sample| {
-                    sample
-                        .altitude
-                        .map(|altitude| (sample.elapsed * time_scale, altitude * altitude_scale))
-                },
-                max_gap,
-            ),
+            latitude: SeriesData::from_samples(history, |sample| {
+                Some((sample.elapsed * time_scale, sample.latitude))
+            }),
+            longitude: SeriesData::from_samples(history, |sample| {
+                Some((sample.elapsed * time_scale, sample.longitude))
+            }),
+            altitude: SeriesData::from_samples(history, |sample| {
+                sample
+                    .altitude
+                    .map(|altitude| (sample.elapsed * time_scale, altitude * altitude_scale))
+            }),
             time_unit,
             altitude_unit,
         }
@@ -576,11 +564,7 @@ mod tests {
     fn series_data(data: &[(f64, f64)]) -> SeriesData {
         let samples = samples(data, SolutionType::Sps3D);
 
-        SeriesData::from_samples(
-            &samples,
-            |sample| Some((sample.elapsed, sample.latitude)),
-            None,
-        )
+        SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)))
     }
 
     fn series(data: &SeriesData) -> Series<'_> {
@@ -798,11 +782,8 @@ mod tests {
             sample(0.0, 0.0, 0.0, Some(0.0), SolutionType::Invalid),
             sample(1.0, 1.0, 0.0, Some(1.0), SolutionType::Sps3D),
         ];
-        let data = SeriesData::from_samples(
-            &samples,
-            |sample| Some((sample.elapsed, sample.latitude)),
-            None,
-        );
+        let data =
+            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
         let datasets = series(&data).datasets();
 
         assert_eq!(

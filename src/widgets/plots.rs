@@ -8,6 +8,9 @@ use strum::EnumIter;
 
 use crate::gnss::{NavigationHistorySample, SolutionType};
 
+/// Maximum multiple of the nominal sample spacing that is still connected by a line.
+const GAP_FACTOR: f64 = 1.5;
+
 /// Owned, contiguous points for one plot series and the runs into which they are split.
 #[derive(Debug, Default)]
 struct SeriesData {
@@ -28,25 +31,52 @@ struct SeriesRun<'a> {
 }
 
 impl SeriesData {
-    /// Maps navigation history samples into data points for a [´Series´], splitting runs on
-    /// solution-status changes, gaps larger than `max_gap`, and missing or non-finite values.
+    /// Maps navigation history samples into data points for a [`Series`], splitting runs on
+    /// solution-status changes, time gaps larger than the nominal sample spacing, and missing or
+    /// non-finite values.
     ///
     /// This allows to construct various plots based on different information from the same
     /// navigation history.
     pub fn from_samples(
         samples: &[NavigationHistorySample],
         mapper: impl Fn(&NavigationHistorySample) -> Option<(f64, f64)>,
-        max_gap: Option<f64>,
     ) -> Self {
+        // Sanity check wrapper to the samples mapper to data points to break the plots at anomalies
+        let point = |sample| mapper(sample).filter(|&(x, y)| x.is_finite() && y.is_finite());
+
+        // Only samples that are actually drawn define the nominal spacing. Samples that produce no
+        // point, such as missing or non-finite values, must not shrink the gap threshold. Spacing
+        // is measured in elapsed time so that it is independent of the mapped plot coordinates.
+        let mut previous_elapsed: Option<f64> = None;
+        let mut min_interval: Option<f64> = None;
+
+        for sample in samples {
+            if point(sample).is_none() {
+                continue;
+            }
+
+            if let Some(previous_elapsed) = previous_elapsed {
+                let interval = sample.elapsed - previous_elapsed;
+                if interval.is_finite() && interval > 0.0 {
+                    min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
+                }
+            }
+
+            previous_elapsed = Some(sample.elapsed);
+        }
+        let max_gap = min_interval.map(|interval| interval * GAP_FACTOR);
+
         let mut points = Vec::with_capacity(samples.len());
         let mut runs = Vec::new();
         let mut run_start = 0;
         let mut run_status: Option<SolutionStatus> = None;
         let mut previous_elapsed: Option<f64> = None;
 
+        // Now that we have the maximum gap determined for the desired series, we construct the
+        // definitive data for it, saving the ranges of each run so the consumer of the data can
+        // proccess them separately but accessing to the same contiguous dataset
         for sample in samples {
-            let Some((x, y)) = mapper(sample).filter(|&(x, y)| x.is_finite() && y.is_finite())
-            else {
+            let Some((x, y)) = point(sample) else {
                 if let Some(status) = run_status.take() {
                     runs.push(RunSpan {
                         status,
@@ -171,16 +201,6 @@ impl From<SolutionStatus> for Marker {
     }
 }
 
-/// Returns the largest elapsed-time interval that should still be connected by a line.
-fn gap_threshold(samples: &[NavigationHistorySample], factor: f64) -> Option<f64> {
-    samples
-        .windows(2)
-        .map(|pair| pair[1].elapsed - pair[0].elapsed)
-        .filter(|interval| interval.is_finite() && *interval > 0.0)
-        .reduce(f64::min)
-        .map(|interval| interval * factor)
-}
-
 #[cfg(test)]
 mod tests {
     use strum::IntoEnumIterator;
@@ -203,7 +223,7 @@ mod tests {
         }
     }
 
-    fn data_with_statuses(statuses: &[SolutionType], max_gap: Option<f64>) -> SeriesData {
+    fn data_with_statuses(statuses: &[SolutionType]) -> SeriesData {
         let samples: Vec<_> = statuses
             .iter()
             .enumerate()
@@ -213,23 +233,16 @@ mod tests {
             })
             .collect();
 
-        SeriesData::from_samples(
-            &samples,
-            |sample| Some((sample.elapsed, sample.latitude)),
-            max_gap,
-        )
+        SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)))
     }
 
     #[test]
     fn runs_are_slices_over_the_series_points() {
-        let data = data_with_statuses(
-            &[
-                SolutionType::Sps3D,
-                SolutionType::Sps3D,
-                SolutionType::RtkFixed,
-            ],
-            None,
-        );
+        let data = data_with_statuses(&[
+            SolutionType::Sps3D,
+            SolutionType::Sps3D,
+            SolutionType::RtkFixed,
+        ]);
         let runs: Vec<_> = data.runs().collect();
 
         assert_eq!(data.points(), &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]);
@@ -248,26 +261,20 @@ mod tests {
             sample(5.0, 3.0, 0.0, Some(3.0), SolutionType::Sps3D),
             sample(6.0, 4.0, 0.0, Some(4.0), SolutionType::Sps3D),
         ];
-        let data = SeriesData::from_samples(
-            &samples,
-            |sample| Some((sample.elapsed, sample.latitude)),
-            gap_threshold(&samples, 1.5),
-        );
+        let data =
+            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
 
         assert_eq!(data.runs().count(), 2);
     }
 
     #[test]
     fn runs_split_on_status_changes() {
-        let data = data_with_statuses(
-            &[
-                SolutionType::Sps3D,
-                SolutionType::Sps3D,
-                SolutionType::RtkFixed,
-                SolutionType::RtkFixed,
-            ],
-            None,
-        );
+        let data = data_with_statuses(&[
+            SolutionType::Sps3D,
+            SolutionType::Sps3D,
+            SolutionType::RtkFixed,
+            SolutionType::RtkFixed,
+        ]);
 
         assert_eq!(data.runs().count(), 2);
     }
@@ -279,13 +286,46 @@ mod tests {
             sample(1.0, 2.0, 0.0, None, SolutionType::Sps3D),
             sample(2.0, 3.0, 0.0, Some(30.0), SolutionType::Sps3D),
         ];
-        let data = SeriesData::from_samples(
-            &samples,
-            |sample| sample.altitude.map(|altitude| (sample.elapsed, altitude)),
-            None,
-        );
+        let data = SeriesData::from_samples(&samples, |sample| {
+            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+        });
 
         assert_eq!(data.points(), &[(0.0, 10.0), (2.0, 30.0)]);
+        assert_eq!(data.runs().count(), 2);
+    }
+
+    #[test]
+    fn samples_without_points_do_not_shrink_the_gap_threshold() {
+        let samples = [
+            sample(0.0, 1.0, 0.0, Some(10.0), SolutionType::Sps3D),
+            sample(0.1, 2.0, 0.0, None, SolutionType::Sps3D),
+            sample(1.0, 3.0, 0.0, Some(11.0), SolutionType::Sps3D),
+            sample(2.0, 4.0, 0.0, Some(12.0), SolutionType::Sps3D),
+            sample(3.0, 5.0, 0.0, Some(13.0), SolutionType::Sps3D),
+        ];
+        let data = SeriesData::from_samples(&samples, |sample| {
+            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+        });
+
+        // The missing sample at 0.1 s forces a single break. The remaining one-second spacing
+        // must stay connected instead of being split by a threshold derived from every sample.
+        assert_eq!(data.points().len(), 4);
+        assert_eq!(data.runs().count(), 2);
+    }
+
+    #[test]
+    fn gaps_are_measured_in_time_not_in_mapped_coordinates() {
+        let samples = [
+            sample(0.0, 0.0, 0.0, Some(0.0), SolutionType::Sps3D),
+            sample(1.0, 5.0, 0.0, Some(0.0), SolutionType::Sps3D),
+            sample(5.0, 0.0, 0.0, Some(0.0), SolutionType::Sps3D),
+            sample(6.0, 5.0, 0.0, Some(0.0), SolutionType::Sps3D),
+        ];
+        let data =
+            SeriesData::from_samples(&samples, |sample| Some((sample.latitude, sample.longitude)));
+
+        // The mapped coordinate revisits the same values, so its spacing alone would hide the time
+        // gap between 1 s and 5 s.
         assert_eq!(data.runs().count(), 2);
     }
 
@@ -298,11 +338,8 @@ mod tests {
             sample(2.0, f64::NEG_INFINITY, 0.0, None, SolutionType::Sps3D),
             sample(3.0, 54.0, 0.0, None, SolutionType::Sps3D),
         ];
-        let data = SeriesData::from_samples(
-            &samples,
-            |sample| Some((sample.elapsed, sample.latitude)),
-            None,
-        );
+        let data =
+            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
 
         assert_eq!(data.points(), &[(1.0, 53.0), (3.0, 54.0)]);
         assert_eq!(data.runs().count(), 2);

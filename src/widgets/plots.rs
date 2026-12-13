@@ -181,7 +181,7 @@ impl From<SolutionStatus> for Color {
             SolutionStatus::Sps => Self::White,
             SolutionStatus::Rtk => Self::LightGreen,
             SolutionStatus::Filtered => Self::Cyan,
-            SolutionStatus::Propagated => Self::DarkGray,
+            SolutionStatus::Propagated => Self::Yellow,
             SolutionStatus::Manual => Self::Magenta,
             SolutionStatus::Invalid => Self::Red,
         }

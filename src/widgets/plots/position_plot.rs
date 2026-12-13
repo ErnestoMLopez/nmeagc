@@ -350,10 +350,10 @@ impl<'a> Series<'a> {
 }
 
 fn format_span(span_seconds: f64) -> String {
-    if span_seconds > 3600.0 {
+    if span_seconds >= 3600.0 {
         let hours = span_seconds.div_euclid(3600.0) as i32;
         let seconds = span_seconds.rem_euclid(3600.0) as i32;
-        if seconds > 60 {
+        if seconds >= 60 {
             let minutes = seconds / 60;
             let seconds = seconds % 60;
             format!("{} h {} m {} s", hours, minutes, seconds)
@@ -362,7 +362,7 @@ fn format_span(span_seconds: f64) -> String {
         } else {
             format!("{} h", hours)
         }
-    } else if span_seconds > 60.0 {
+    } else if span_seconds >= 60.0 {
         let minutes = span_seconds.div_euclid(60.0) as i32;
         let seconds = span_seconds.rem_euclid(60.0) as i32;
         if seconds > 0 {

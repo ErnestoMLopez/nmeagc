@@ -9,7 +9,7 @@ use ratatui::widgets::{
 use strum::IntoEnumIterator;
 
 use super::{SeriesData, SolutionStatus};
-use crate::gnss::NavigationHistorySample;
+use crate::gnss::NavigationHistoryEntry;
 
 pub struct PositionPlotData {
     latitude: SeriesData,
@@ -22,7 +22,7 @@ pub struct PositionPlotData {
 impl PositionPlotData {
     /// Builds plot data whose time axis is in seconds and whose altitude is in meters, selecting
     /// the display units from the largest value in each dataset.
-    pub fn from_history(history: &[NavigationHistorySample]) -> Self {
+    pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
         let max_time = history
             .iter()
             .map(|sample| sample.elapsed.abs())
@@ -524,6 +524,7 @@ impl PlotBounds {
 
 #[cfg(test)]
 mod tests {
+    use chrono::DateTime;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Styled;
@@ -537,23 +538,25 @@ mod tests {
         longitude: f64,
         altitude: Option<f64>,
         solution_type: SolutionType,
-    ) -> NavigationHistorySample {
-        NavigationHistorySample {
-            elapsed,
+    ) -> NavigationHistoryEntry {
+        let mut entry = NavigationHistoryEntry::new(
+            DateTime::from_timestamp(0, 0).unwrap(),
             latitude,
             longitude,
             altitude,
             solution_type,
-        }
+        );
+        entry.elapsed = elapsed;
+        entry
     }
 
-    fn samples(data: &[(f64, f64)], solution_type: SolutionType) -> Vec<NavigationHistorySample> {
+    fn samples(data: &[(f64, f64)], solution_type: SolutionType) -> Vec<NavigationHistoryEntry> {
         data.iter()
             .map(|&(elapsed, value)| sample(elapsed, value, value, Some(value), solution_type))
             .collect()
     }
 
-    fn position_samples(data: &[(f64, f64, Option<f64>)]) -> Vec<NavigationHistorySample> {
+    fn position_samples(data: &[(f64, f64, Option<f64>)]) -> Vec<NavigationHistoryEntry> {
         data.iter()
             .map(|&(elapsed, latitude, altitude)| {
                 sample(elapsed, latitude, -150.0, altitude, SolutionType::Sps3D)

@@ -141,13 +141,13 @@ impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GgaData)> for Navig
         let longitude = gga.longitude.ok_or(())?;
         let altitude = gga.altitude.map(f64::from);
 
-        Ok(Self {
+        Ok(Self::new(
             time,
             latitude,
             longitude,
             altitude,
             solution_type,
-        })
+        ))
     }
 }
 
@@ -162,13 +162,13 @@ impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GnsData)> for Navig
         let longitude = gns.lon.ok_or(())?;
         let altitude = gns.alt.map(f64::from);
 
-        Ok(Self {
+        Ok(Self::new(
             time,
             latitude,
             longitude,
             altitude,
             solution_type,
-        })
+        ))
     }
 }
 
@@ -197,7 +197,7 @@ impl App {
         if let Some(time) = self.nav_data.time
             && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gga))
         {
-            self.nav_history.add_entry(&nav_entry);
+            self.nav_history.add_entry(nav_entry);
         }
     }
 
@@ -227,7 +227,7 @@ impl App {
         if let Some(time) = self.nav_data.time
             && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gns))
         {
-            self.nav_history.add_entry(&nav_entry);
+            self.nav_history.add_entry(nav_entry);
         }
     }
 

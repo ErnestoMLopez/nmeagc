@@ -6,7 +6,7 @@ use ratatui::style::Color;
 use ratatui::symbols::Marker;
 use strum::EnumIter;
 
-use crate::gnss::{NavigationHistorySample, SolutionType};
+use crate::gnss::{NavigationHistoryEntry, SolutionType};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
@@ -38,8 +38,8 @@ impl SeriesData {
     /// This allows to construct various plots based on different information from the same
     /// navigation history.
     pub fn from_samples(
-        samples: &[NavigationHistorySample],
-        mapper: impl Fn(&NavigationHistorySample) -> Option<(f64, f64)>,
+        samples: &[NavigationHistoryEntry],
+        mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
         // Sanity check wrapper to the samples mapper to data points to break the plots at anomalies
         let point = |sample| mapper(sample).filter(|&(x, y)| x.is_finite() && y.is_finite());
@@ -203,6 +203,7 @@ impl From<SolutionStatus> for Marker {
 
 #[cfg(test)]
 mod tests {
+    use chrono::DateTime;
     use strum::IntoEnumIterator;
 
     use super::*;
@@ -213,14 +214,16 @@ mod tests {
         longitude: f64,
         altitude: Option<f64>,
         solution_type: SolutionType,
-    ) -> NavigationHistorySample {
-        NavigationHistorySample {
-            elapsed,
+    ) -> NavigationHistoryEntry {
+        let mut entry = NavigationHistoryEntry::new(
+            DateTime::from_timestamp(0, 0).unwrap(),
             latitude,
             longitude,
             altitude,
             solution_type,
-        }
+        );
+        entry.elapsed = elapsed;
+        entry
     }
 
     fn data_with_statuses(statuses: &[SolutionType]) -> SeriesData {

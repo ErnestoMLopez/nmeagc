@@ -326,18 +326,8 @@ impl NavigationData {
 }
 
 pub struct NavigationHistory<const N: usize> {
-    /// UTC date and time of the navigation solution.
-    time: Box<FixedCircularBuffer<DateTime<Utc>, N>>,
-    /// Elapsed time in seconds since the start of the navigation history.
-    elapsed: Box<FixedCircularBuffer<f64, N>>,
-    /// Geodetic latitude (°)
-    latitude: Box<FixedCircularBuffer<f64, N>>,
-    /// Geodetic longitude (°)
-    longitude: Box<FixedCircularBuffer<f64, N>>,
-    /// Mean-Sea-Level altitude (m)
-    altitude: Box<FixedCircularBuffer<Option<f64>, N>>,
-    /// Navigation solution type
-    solution_type: Box<FixedCircularBuffer<SolutionType, N>>,
+    /// Navigation history entries ordered from oldest to newest.
+    entries: Box<FixedCircularBuffer<NavigationHistoryEntry, N>>,
     /// Minimum time between recorded entries.
     min_interval: TimeDelta,
 }
@@ -346,20 +336,10 @@ pub struct NavigationHistory<const N: usize> {
 pub struct NavigationHistoryEntry {
     /// UTC date and time of the navigation solution.
     pub time: DateTime<Utc>,
-    /// Geodetic latitude (°)
-    pub latitude: f64,
-    /// Geodetic longitude (°)
-    pub longitude: f64,
-    /// Mean-Sea-Level altitude (m)
-    pub altitude: Option<f64>,
-    /// Navigation solution type
-    pub solution_type: SolutionType,
-}
-
-/// One aligned sample read from the navigation history.
-#[derive(Debug, Clone, Copy)]
-pub struct NavigationHistorySample {
-    /// Elapsed time in seconds since the start of the navigation history.
+    /// Elapsed time in seconds since the first recorded entry.
+    ///
+    /// Assigned by [`NavigationHistory::add_entry`] when the entry is stored and ignored when the
+    /// entry is inserted.
     pub elapsed: f64,
     /// Geodetic latitude (°)
     pub latitude: f64,
@@ -371,58 +351,65 @@ pub struct NavigationHistorySample {
     pub solution_type: SolutionType,
 }
 
+impl NavigationHistoryEntry {
+    /// Creates an entry for insertion. [`Self::elapsed`] is assigned by the history when stored.
+    pub fn new(
+        time: DateTime<Utc>,
+        latitude: f64,
+        longitude: f64,
+        altitude: Option<f64>,
+        solution_type: SolutionType,
+    ) -> Self {
+        Self {
+            time,
+            elapsed: 0.0,
+            latitude,
+            longitude,
+            altitude,
+            solution_type,
+        }
+    }
+}
+
 impl<const N: usize> NavigationHistory<N> {
     /// Constructs a new instance of [`NavigationHistory`] with the given minimum interval between
     /// entries.
     pub fn new(min_interval: Duration) -> Self {
         Self {
-            time: FixedCircularBuffer::<DateTime<Utc>, N>::boxed(),
-            elapsed: FixedCircularBuffer::<f64, N>::boxed(),
-            latitude: FixedCircularBuffer::<f64, N>::boxed(),
-            longitude: FixedCircularBuffer::<f64, N>::boxed(),
-            altitude: FixedCircularBuffer::<Option<f64>, N>::boxed(),
-            solution_type: FixedCircularBuffer::<SolutionType, N>::boxed(),
+            entries: FixedCircularBuffer::<NavigationHistoryEntry, N>::boxed(),
             min_interval: TimeDelta::from_std(min_interval).unwrap_or(TimeDelta::seconds(1)),
         }
     }
 
     /// Adds a new navigation solution to the history if it is at least the configured minimum
     /// interval after the last recorded entry.
-    pub fn add_entry(&mut self, entry: &NavigationHistoryEntry) {
+    pub fn add_entry(&mut self, mut entry: NavigationHistoryEntry) {
         let delta = self
-            .time
+            .entries
             .back()
-            .map(|time| entry.time.signed_duration_since(time));
+            .map(|last| entry.time.signed_duration_since(last.time));
 
         if delta.is_some_and(|delta| delta < self.min_interval) {
             return;
         }
 
-        let elapsed_time = self.elapsed.back().copied().unwrap_or_default()
+        let elapsed = self.entries.back().map_or(0.0, |last| last.elapsed)
             + delta.map_or(0.0, |delta| delta.num_milliseconds() as f64 / 1_000.0);
 
-        self.elapsed.push_back(elapsed_time);
-        self.time.push_back(entry.time);
-        self.latitude.push_back(entry.latitude);
-        self.longitude.push_back(entry.longitude);
-        self.altitude.push_back(entry.altitude);
-        self.solution_type.push_back(entry.solution_type);
+        entry.elapsed = elapsed;
+
+        self.entries.push_back(entry);
     }
 
-    /// Returns the samples needed to cover the given time span at the configured minimum interval,
-    /// including one sample at or before the start of the span.
-    pub fn recent(&self, span: Duration) -> Vec<NavigationHistorySample> {
+    /// Returns the entries needed to cover the given time span at the configured minimum interval,
+    /// including one entry at or before the start of the span.
+    pub fn recent(&self, span: Duration) -> Vec<NavigationHistoryEntry> {
         let length = self.span_samples(span);
-        let start = self.elapsed.len().saturating_sub(length);
+        let start = self.entries.len().saturating_sub(length);
 
-        (start..self.elapsed.len())
-            .map(|index| NavigationHistorySample {
-                elapsed: self.elapsed[index],
-                latitude: self.latitude[index],
-                longitude: self.longitude[index],
-                altitude: self.altitude[index],
-                solution_type: self.solution_type[index],
-            })
+        self.entries
+            .range(start..self.entries.len())
+            .cloned()
             .collect()
     }
 
@@ -543,32 +530,29 @@ mod tests {
     #[test]
     fn navigation_history_collects_the_oldest_recent_samples() {
         let mut nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
+        let start = DateTime::from_timestamp(1, 0).unwrap();
 
-        let mut entry = NavigationHistoryEntry {
-            time: DateTime::from_timestamp(1, 0).unwrap(),
-            latitude: 34.0,
-            longitude: -150.0,
-            altitude: Some(10.0),
-            solution_type: SolutionType::Sps3D,
-        };
-
-        nav_history.add_entry(&entry);
-
-        entry.time = entry
-            .time
-            .checked_add_signed(TimeDelta::seconds(1))
-            .unwrap();
-        entry.latitude += 1.0;
-
-        nav_history.add_entry(&entry);
-
-        entry.time = entry
-            .time
-            .checked_add_signed(TimeDelta::seconds(1))
-            .unwrap();
-        entry.latitude += 1.0;
-
-        nav_history.add_entry(&entry);
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start,
+            34.0,
+            -150.0,
+            Some(10.0),
+            SolutionType::Sps3D,
+        ));
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start + TimeDelta::seconds(1),
+            35.0,
+            -150.0,
+            Some(10.0),
+            SolutionType::Sps3D,
+        ));
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start + TimeDelta::seconds(2),
+            36.0,
+            -150.0,
+            Some(10.0),
+            SolutionType::Sps3D,
+        ));
 
         let recent = nav_history.recent(Duration::from_secs(1));
 
@@ -580,36 +564,29 @@ mod tests {
     #[test]
     fn navigation_history_keeps_solution_types_aligned() {
         let mut nav_history = NavigationHistory::<4>::new(Duration::from_secs(1));
+        let start = DateTime::from_timestamp(1, 0).unwrap();
 
-        let mut entry = NavigationHistoryEntry {
-            time: DateTime::from_timestamp(1, 0).unwrap(),
-            latitude: 34.0,
-            longitude: -150.0,
-            altitude: Some(10.0),
-            solution_type: SolutionType::Sps3D,
-        };
-
-        nav_history.add_entry(&entry);
-
-        entry.time = entry
-            .time
-            .checked_add_signed(TimeDelta::seconds(1))
-            .unwrap();
-        entry.latitude += 1.0;
-        entry.altitude = None;
-        entry.solution_type = SolutionType::RtkFloat;
-
-        nav_history.add_entry(&entry);
-
-        entry.time = entry
-            .time
-            .checked_add_signed(TimeDelta::seconds(1))
-            .unwrap();
-        entry.latitude += 1.0;
-        entry.altitude = Some(30.0);
-        entry.solution_type = SolutionType::RtkFixed;
-
-        nav_history.add_entry(&entry);
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start,
+            34.0,
+            -150.0,
+            Some(10.0),
+            SolutionType::Sps3D,
+        ));
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start + TimeDelta::seconds(1),
+            35.0,
+            -150.0,
+            None,
+            SolutionType::RtkFloat,
+        ));
+        nav_history.add_entry(NavigationHistoryEntry::new(
+            start + TimeDelta::seconds(2),
+            36.0,
+            -150.0,
+            Some(30.0),
+            SolutionType::RtkFixed,
+        ));
 
         let recent = nav_history.recent(Duration::from_secs(2));
 

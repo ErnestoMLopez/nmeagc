@@ -10,6 +10,7 @@ mod aer;
 mod ecef;
 mod ellipsoid;
 mod enu;
+mod geodetic;
 mod lla;
 mod local;
 
@@ -17,6 +18,7 @@ pub use aer::Aer;
 pub use ecef::Ecef;
 pub use ellipsoid::Ellipsoid;
 pub use enu::Enu;
-pub use format::{AngleStyle, LatLonFormat, format_latitude, format_longitude};
+pub use format::{AngleStyle, LatLonFormat};
+pub use geodetic::{GeodeticPosition, Height, Latitude, Longitude};
 pub use lla::Lla;
 pub use local::LocalFrame;

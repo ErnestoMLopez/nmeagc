@@ -9,7 +9,6 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
 use strum::IntoEnumIterator;
 
 use crate::app::{App, AppTab};
-use crate::frames::{format_latitude, format_longitude};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
@@ -108,20 +107,19 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
             "Latitude:  {}",
             app.nav_data
                 .latitude
-                .map_or("-".to_string(), format_latitude)
+                .map_or("-".to_string(), |latitude| latitude.to_string())
         )),
         Line::from(format!(
             "Longitude: {}",
             app.nav_data
                 .longitude
-                .map_or("-".to_string(), format_longitude)
+                .map_or("-".to_string(), |longitude| longitude.to_string())
         )),
         Line::from(format!(
-            "Altitude:  {} m (MSL)",
+            "Altitude:  {}",
             app.nav_data
                 .altitude
-                .map(|alt| format!("{:.3}", alt))
-                .unwrap_or("-".to_string())
+                .map_or("-".to_string(), |altitude| altitude.to_string())
         )),
     ];
     let position_text = Paragraph::new(lines).block(position_block);
@@ -153,7 +151,11 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
 
     let block = Block::bordered().title("Navigation").style(THEME.borders);
 
-    let coordinates = app.nav_data.longitude.zip(app.nav_data.latitude);
+    let coordinates = app
+        .nav_data
+        .longitude
+        .zip(app.nav_data.latitude)
+        .map(|(longitude, latitude)| (longitude.degrees(), latitude.degrees()));
 
     let map = Canvas::default()
         .block(Block::bordered().title("Worldmap").style(THEME.borders))

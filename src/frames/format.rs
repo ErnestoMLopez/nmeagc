@@ -104,16 +104,6 @@ impl Default for LatLonFormat {
     }
 }
 
-/// Formats a latitude [degrees] using the default DMS style.
-pub fn format_latitude(degrees: f64) -> String {
-    LatLonFormat::default().latitude(degrees)
-}
-
-/// Formats a longitude [degrees] using the default DMS style.
-pub fn format_longitude(degrees: f64) -> String {
-    LatLonFormat::default().longitude(degrees)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

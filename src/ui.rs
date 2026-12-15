@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
 use strum::IntoEnumIterator;
 
 use crate::app::{App, AppTab};
+use crate::frames::{format_latitude, format_longitude};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
@@ -107,7 +108,7 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
             "Latitude:  {}",
             app.nav_data
                 .latitude
-                .map_or("-".to_string(), |lat| { format_latitude(lat) })
+                .map_or("-".to_string(), format_latitude)
         )),
         Line::from(format!(
             "Longitude: {}",
@@ -308,29 +309,6 @@ impl<'a> From<&RawNmeaLog> for Line<'a> {
             RawNmeaStatus::Unimplemented => Line::styled(sentence, Style::new().yellow()),
         }
     }
-}
-
-// TODO: Mover a un módulo nuevo
-fn format_latitude(lat: f64) -> String {
-    let direction = if lat >= 0.0 { "N" } else { "S" };
-    let abs_lat = lat.abs();
-    let degrees = abs_lat.floor() as i32;
-    let minutes_raw = (abs_lat - degrees as f64) * 60.0;
-    let minutes = minutes_raw.floor() as i32;
-    let seconds = (minutes_raw - minutes as f64) * 60.0;
-
-    format!("{}° {}' {:.2}\" {}", degrees, minutes, seconds, direction)
-}
-
-fn format_longitude(lon: f64) -> String {
-    let direction = if lon >= 0.0 { "E" } else { "W" };
-    let abs_lon = lon.abs();
-    let degrees = abs_lon.floor() as i32;
-    let minutes_raw = (abs_lon - degrees as f64) * 60.0;
-    let minutes = minutes_raw.floor() as i32;
-    let seconds = (minutes_raw - minutes as f64) * 60.0;
-
-    format!("{}° {}' {:.2}\" {}", degrees, minutes, seconds, direction)
 }
 
 impl<'a> From<&App> for Skyplot<'a> {

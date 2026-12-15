@@ -151,6 +151,22 @@ impl GeodeticPosition {
         self.height
     }
 
+    /// Returns the height above the ellipsoid.
+    pub fn ellipsoidal_height(&self) -> Option<f64> {
+        match self.height {
+            Height::Ellipsoidal(height) => Some(height),
+            Height::MeanSeaLevel(height) => self.geoid_separation.map(|geoid| height + geoid),
+        }
+    }
+
+    /// Returns the orthometric height.
+    pub fn mean_sea_level_height(&self) -> Option<f64> {
+        match self.height {
+            Height::Ellipsoidal(height) => self.geoid_separation.map(|geoid| height - geoid),
+            Height::MeanSeaLevel(height) => Some(height),
+        }
+    }
+
     /// Returns the geoid separation [m], if known.
     pub const fn geoid_separation(&self) -> Option<f64> {
         self.geoid_separation

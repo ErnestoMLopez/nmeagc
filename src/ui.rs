@@ -14,7 +14,7 @@ use crate::app::{App, AppTab};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
-use crate::widgets::plots::position_plot::{PositionPlot, PositionPlotData};
+use crate::widgets::plots::position_plot::PositionPlot;
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
@@ -140,8 +140,7 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .style(THEME.content)
         .with_hover(app.mouse_position);
     let history = app.nav_history.recent(POSITION_PLOT_SPAN);
-    let plot_data = PositionPlotData::from_history(&history);
-    let position_plots = PositionPlot::new(&plot_data)
+    let position_plots = PositionPlot::from_history(&history)
         .block(
             Block::bordered()
                 .title("Position plot")

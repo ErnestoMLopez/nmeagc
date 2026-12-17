@@ -11,75 +11,17 @@ use strum::IntoEnumIterator;
 use super::{SeriesData, SolutionStatus};
 use crate::gnss::NavigationHistoryEntry;
 
-pub struct PositionPlotData {
-    latitude: SeriesData,
-    longitude: SeriesData,
-    altitude: SeriesData,
-    time_unit: TimeUnit,
-    altitude_unit: AltitudeUnit,
-}
-
-impl PositionPlotData {
-    /// Builds plot data whose time axis is in seconds and whose altitude is in meters, selecting
-    /// the display units from the largest value in each dataset.
-    pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        let max_time = history
-            .iter()
-            .map(|sample| sample.elapsed.abs())
-            .filter(|elapsed| elapsed.is_finite())
-            .fold(0.0, f64::max);
-        let max_altitude = history
-            .iter()
-            .filter_map(|sample| sample.altitude)
-            .map(f64::abs)
-            .filter(|altitude| altitude.is_finite())
-            .fold(0.0, f64::max);
-
-        let time_unit = TimeUnit::from_max_seconds(max_time);
-        let altitude_unit = AltitudeUnit::from_max_meters(max_altitude);
-        let time_scale = time_unit.scale();
-        let altitude_scale = altitude_unit.scale();
-
-        Self {
-            latitude: SeriesData::from_samples(history, |sample| {
-                Some((sample.elapsed * time_scale, sample.latitude))
-            }),
-            longitude: SeriesData::from_samples(history, |sample| {
-                Some((sample.elapsed * time_scale, sample.longitude))
-            }),
-            altitude: SeriesData::from_samples(history, |sample| {
-                sample
-                    .altitude
-                    .map(|altitude| (sample.elapsed * time_scale, altitude * altitude_scale))
-            }),
-            time_unit,
-            altitude_unit,
-        }
-    }
-}
-
-impl Default for PositionPlotData {
-    fn default() -> Self {
-        Self {
-            latitude: SeriesData::default(),
-            longitude: SeriesData::default(),
-            altitude: SeriesData::default(),
-            time_unit: TimeUnit::Seconds,
-            altitude_unit: AltitudeUnit::Meters,
-        }
-    }
-}
-
 pub struct PositionPlot<'a> {
-    data: &'a PositionPlotData,
+    data: PositionPlotData,
     block: Option<Block<'a>>,
     style: Style,
 }
 
 impl<'a> PositionPlot<'a> {
-    pub fn new(data: &'a PositionPlotData) -> Self {
+    /// Creates a position plot from navigation history entries.
+    pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
         Self {
-            data,
+            data: PositionPlotData::from_history(history),
             block: None,
             style: Style::default(),
         }
@@ -288,6 +230,53 @@ impl<'a> Widget for PositionPlot<'a> {
                 self.render_x_axis_line(chart_area, label_width, buf);
                 chart.render(chart_area, buf);
             }
+        }
+    }
+}
+
+struct PositionPlotData {
+    latitude: SeriesData,
+    longitude: SeriesData,
+    altitude: SeriesData,
+    time_unit: TimeUnit,
+    altitude_unit: AltitudeUnit,
+}
+
+impl PositionPlotData {
+    /// Builds plot data whose time axis is in seconds and whose altitude is in meters, selecting
+    /// the display units from the largest value in each dataset.
+    fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+        let max_time = history
+            .iter()
+            .map(|sample| sample.elapsed.abs())
+            .filter(|elapsed| elapsed.is_finite())
+            .fold(0.0, f64::max);
+        let max_altitude = history
+            .iter()
+            .filter_map(|sample| sample.altitude)
+            .map(f64::abs)
+            .filter(|altitude| altitude.is_finite())
+            .fold(0.0, f64::max);
+
+        let time_unit = TimeUnit::from_max_seconds(max_time);
+        let altitude_unit = AltitudeUnit::from_max_meters(max_altitude);
+        let time_scale = time_unit.scale();
+        let altitude_scale = altitude_unit.scale();
+
+        Self {
+            latitude: SeriesData::from_samples(history, |sample| {
+                Some((sample.elapsed * time_scale, sample.latitude))
+            }),
+            longitude: SeriesData::from_samples(history, |sample| {
+                Some((sample.elapsed * time_scale, sample.longitude))
+            }),
+            altitude: SeriesData::from_samples(history, |sample| {
+                sample
+                    .altitude
+                    .map(|altitude| (sample.elapsed * time_scale, altitude * altitude_scale))
+            }),
+            time_unit,
+            altitude_unit,
         }
     }
 }
@@ -805,8 +794,7 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(0.1), SolutionType::Sps3D),
             sample(1.0, 53.1, -150.1, Some(0.2), SolutionType::Sps3D),
         ];
-        let data = PositionPlotData::from_history(&samples);
-        let rendered = render_to_string(PositionPlot::new(&data), 40, 24);
+        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
 
         let lines: Vec<&str> = rendered.lines().collect();
         let axis_columns: Vec<Option<usize>> = (0..3)
@@ -825,8 +813,7 @@ mod tests {
     #[test]
     fn only_the_bottom_plot_renders_the_time_axis() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let data = PositionPlotData::from_history(&samples);
-        let rendered = render_to_string(PositionPlot::new(&data), 40, 24);
+        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
 
         assert_eq!(rendered.matches("Time [s]").count(), 1);
     }
@@ -834,8 +821,7 @@ mod tests {
     #[test]
     fn every_plot_renders_an_axis_line() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let data = PositionPlotData::from_history(&samples);
-        let rendered = render_to_string(PositionPlot::new(&data), 40, 24);
+        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
 
         let axis_rows = rendered.lines().filter(|line| line.contains('─')).count();
 
@@ -849,9 +835,8 @@ mod tests {
             sample(1.0, 1.0, 1.0, Some(2.0), SolutionType::Sps3D),
             sample(2.0, 2.0, 2.0, Some(3.0), SolutionType::RtkFixed),
         ];
-        let data = PositionPlotData::from_history(&samples);
         let rendered = render_to_string(
-            PositionPlot::new(&data).block(Block::new().borders(Borders::ALL)),
+            PositionPlot::from_history(&samples).block(Block::new().borders(Borders::ALL)),
             100,
             24,
         );
@@ -868,8 +853,7 @@ mod tests {
 
     #[test]
     fn legend_is_rendered_without_data() {
-        let data = PositionPlotData::default();
-        let rendered = render_to_string(PositionPlot::new(&data), 100, 24);
+        let rendered = render_to_string(PositionPlot::from_history(&[]), 100, 24);
 
         assert!(rendered.contains("Invalid"));
         assert!(rendered.contains("SPS"));
@@ -879,16 +863,14 @@ mod tests {
     #[test]
     fn legend_is_skipped_in_short_areas() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let data = PositionPlotData::from_history(&samples);
-        let rendered = render_to_string(PositionPlot::new(&data), 60, 6);
+        let rendered = render_to_string(PositionPlot::from_history(&samples), 60, 6);
 
         assert!(!rendered.contains("3D"));
     }
 
     #[test]
     fn empty_plot_renders_a_placeholder() {
-        let data = PositionPlotData::default();
-        let rendered = render_to_string(PositionPlot::new(&data), 40, 12);
+        let rendered = render_to_string(PositionPlot::from_history(&[]), 40, 12);
 
         assert!(rendered.contains("Waiting for position data..."));
     }

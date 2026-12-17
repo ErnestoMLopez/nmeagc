@@ -451,6 +451,7 @@ mod tests {
 
     use super::*;
     use crate::cli::Cli;
+    use crate::frames::Height;
 
     const RMC: &str = "$GPRMC,092750.000,A,5321.6802,N,00630.3372,W,0.02,31.66,280511,,,A*43";
     const GGA: &str = "$GPGGA,092750.000,5321.6802,N,00630.3372,W,1,8,1.03,61.7,M,55.2,M,,*76";
@@ -523,13 +524,16 @@ mod tests {
 
         app.update_from_gga(&gga(GGA));
 
-        let latitude = app.nav_data.latitude.unwrap();
-        let longitude = app.nav_data.longitude.unwrap();
+        let latitude = app.nav_data.latitude.unwrap().degrees();
+        let longitude = app.nav_data.longitude.unwrap().degrees();
 
         assert_eq!(app.nav_data.solution_type, SolutionType::Sps3D);
         assert!((latitude - 53.3613366667).abs() < 1e-9);
         assert!((longitude - -6.50562).abs() < 1e-9);
-        assert_eq!(app.nav_data.altitude, Some(f64::from(61.7_f32)));
+        assert_eq!(
+            app.nav_data.altitude,
+            Some(Height::MeanSeaLevel(f64::from(61.7_f32)))
+        );
         assert_eq!(app.nav_data.geoid_separation, Some(f64::from(55.2_f32)));
         assert_eq!(app.nav_data.svs_used, 8);
         // GGA has no date, so the UTC timestamp can't be built from it alone
@@ -563,14 +567,17 @@ mod tests {
         app.update_from_rmc(&rmc(RMC));
         app.update_from_gns(&gns(GNS));
 
-        let latitude = app.nav_data.latitude.unwrap();
-        let longitude = app.nav_data.longitude.unwrap();
+        let latitude = app.nav_data.latitude.unwrap().degrees();
+        let longitude = app.nav_data.longitude.unwrap().degrees();
 
         assert_eq!(app.nav_data.solution_type, SolutionType::Differential);
         assert_eq!(app.nav_data.svs_used, 19);
         assert!((latitude - 33.55711384).abs() < 1e-9);
         assert!((longitude - -111.889230455).abs() < 1e-9);
-        assert_eq!(app.nav_data.altitude, Some(f64::from(406.11_f32)));
+        assert_eq!(
+            app.nav_data.altitude,
+            Some(Height::MeanSeaLevel(f64::from(406.11_f32)))
+        );
         assert_eq!(app.nav_data.geoid_separation, Some(f64::from(-26.294_f32)));
 
         let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
@@ -592,8 +599,8 @@ mod tests {
         app.update_from_rmc(&rmc(RMC));
         app.update_from_gll(&gll(GLL));
 
-        let latitude = app.nav_data.latitude.unwrap();
-        let longitude = app.nav_data.longitude.unwrap();
+        let latitude = app.nav_data.latitude.unwrap().degrees();
+        let longitude = app.nav_data.longitude.unwrap().degrees();
 
         // The shared FaaMode -> FixType conversion maps an autonomous GLL to FixType::Gps,
         // which in turn maps to Sps3D.
@@ -639,14 +646,17 @@ mod tests {
         app.update_from_gll(&gll(INVALID_GLL));
 
         // An invalid GLL must not update the time or erase a richer solution.
-        let latitude = app.nav_data.latitude.unwrap();
-        let longitude = app.nav_data.longitude.unwrap();
+        let latitude = app.nav_data.latitude.unwrap().degrees();
+        let longitude = app.nav_data.longitude.unwrap().degrees();
 
         assert_eq!(app.nav_data.solution_type, SolutionType::Sps3D);
         assert_eq!(app.nav_data.svs_used, 8);
         assert!((latitude - 53.3613366667).abs() < 1e-9);
         assert!((longitude - -6.50562).abs() < 1e-9);
-        assert_eq!(app.nav_data.altitude, Some(f64::from(61.7_f32)));
+        assert_eq!(
+            app.nav_data.altitude,
+            Some(Height::MeanSeaLevel(f64::from(61.7_f32)))
+        );
 
         let expected = NaiveDate::from_ymd_opt(2011, 5, 28)
             .unwrap()

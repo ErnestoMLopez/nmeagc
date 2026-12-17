@@ -4,6 +4,8 @@ use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use circular_buffer::FixedCircularBuffer;
 use strum::{EnumIter, IntoStaticStr};
 
+use crate::frames::{GeodeticPosition, Height, Latitude, Longitude};
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter)]
 pub enum Gnss {
     #[default]
@@ -262,12 +264,12 @@ pub struct NavigationData {
     pub solution_type: SolutionType,
     /// UTC time
     pub time: Option<DateTime<Utc>>,
-    /// Geodetic latitude (°)
-    pub latitude: Option<f64>,
-    /// Geodetic longitude (°)
-    pub longitude: Option<f64>,
-    /// Mean-Sea-Level altitude (m)
-    pub altitude: Option<f64>,
+    /// Geodetic latitude
+    pub latitude: Option<Latitude>,
+    /// Geodetic longitude
+    pub longitude: Option<Longitude>,
+    /// Altitude and its vertical datum
+    pub altitude: Option<Height>,
     /// Geoid-ellipsoid separation [m]
     pub geoid_separation: Option<f64>,
     /// Satellites used for the navigation solution.
@@ -314,14 +316,26 @@ impl NavigationData {
 
     /// Updates the geodetic position.
     pub fn update_position(&mut self, latitude: Option<f64>, longitude: Option<f64>) {
-        self.latitude = latitude;
-        self.longitude = longitude;
+        self.latitude = latitude.map(Latitude::from);
+        self.longitude = longitude.map(Longitude::from);
     }
 
-    /// Updates the altitude and the geoid-ellipsoid separation.
+    /// Updates the mean-sea-level altitude and the geoid-ellipsoid separation.
     pub fn update_altitude(&mut self, altitude: Option<f64>, geoid_separation: Option<f64>) {
-        self.altitude = altitude;
+        self.altitude = altitude.map(Height::MeanSeaLevel);
         self.geoid_separation = geoid_separation;
+    }
+
+    /// Returns the accumulated geodetic position, if latitude, longitude, and altitude are known.
+    pub fn position(&self) -> Option<GeodeticPosition> {
+        let position = GeodeticPosition::new(self.latitude?, self.longitude?, self.altitude?);
+
+        let position = match self.geoid_separation {
+            Some(geoid_separation) => position.with_geoid_separation(geoid_separation),
+            None => position,
+        };
+
+        Some(position)
     }
 }
 
@@ -452,6 +466,21 @@ mod tests {
         nav_data.update_time_of_day(Some(NaiveTime::from_hms_opt(18, 30, 15).unwrap()));
 
         assert_eq!(nav_data.time, None);
+    }
+
+    #[test]
+    fn position_requires_latitude_longitude_and_altitude() {
+        let mut nav_data = NavigationData::default();
+        nav_data.update_position(Some(53.0), Some(-6.0));
+        assert_eq!(nav_data.position(), None);
+
+        nav_data.update_altitude(Some(61.7), Some(55.2));
+        let position = nav_data.position().unwrap();
+
+        assert_eq!(position.latitude(), Latitude::from(53.0));
+        assert_eq!(position.longitude(), Longitude::from(-6.0));
+        assert_eq!(position.height(), Height::MeanSeaLevel(61.7));
+        assert_eq!(position.geoid_separation(), Some(55.2));
     }
 
     #[test]

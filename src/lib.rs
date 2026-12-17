@@ -5,6 +5,7 @@
 pub mod app;
 pub mod cli;
 pub mod event;
+pub mod frames;
 pub mod gnss;
 pub mod logging;
 pub mod nmea;

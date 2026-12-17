@@ -107,20 +107,19 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
             "Latitude:  {}",
             app.nav_data
                 .latitude
-                .map_or("-".to_string(), |lat| { format_latitude(lat) })
+                .map_or("-".to_string(), |latitude| latitude.to_string())
         )),
         Line::from(format!(
             "Longitude: {}",
             app.nav_data
                 .longitude
-                .map_or("-".to_string(), format_longitude)
+                .map_or("-".to_string(), |longitude| longitude.to_string())
         )),
         Line::from(format!(
-            "Altitude:  {} m (MSL)",
+            "Altitude:  {}",
             app.nav_data
                 .altitude
-                .map(|alt| format!("{:.3}", alt))
-                .unwrap_or("-".to_string())
+                .map_or("-".to_string(), |altitude| altitude.to_string())
         )),
     ];
     let position_text = Paragraph::new(lines).block(position_block);
@@ -152,7 +151,11 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
 
     let block = Block::bordered().title("Navigation").style(THEME.borders);
 
-    let coordinates = app.nav_data.longitude.zip(app.nav_data.latitude);
+    let coordinates = app
+        .nav_data
+        .longitude
+        .zip(app.nav_data.latitude)
+        .map(|(longitude, latitude)| (longitude.degrees(), latitude.degrees()));
 
     let map = Canvas::default()
         .block(Block::bordered().title("Worldmap").style(THEME.borders))
@@ -308,29 +311,6 @@ impl<'a> From<&RawNmeaLog> for Line<'a> {
             RawNmeaStatus::Unimplemented => Line::styled(sentence, Style::new().yellow()),
         }
     }
-}
-
-// TODO: Mover a un módulo nuevo
-fn format_latitude(lat: f64) -> String {
-    let direction = if lat >= 0.0 { "N" } else { "S" };
-    let abs_lat = lat.abs();
-    let degrees = abs_lat.floor() as i32;
-    let minutes_raw = (abs_lat - degrees as f64) * 60.0;
-    let minutes = minutes_raw.floor() as i32;
-    let seconds = (minutes_raw - minutes as f64) * 60.0;
-
-    format!("{}° {}' {:.2}\" {}", degrees, minutes, seconds, direction)
-}
-
-fn format_longitude(lon: f64) -> String {
-    let direction = if lon >= 0.0 { "E" } else { "W" };
-    let abs_lon = lon.abs();
-    let degrees = abs_lon.floor() as i32;
-    let minutes_raw = (abs_lon - degrees as f64) * 60.0;
-    let minutes = minutes_raw.floor() as i32;
-    let seconds = (minutes_raw - minutes as f64) * 60.0;
-
-    format!("{}° {}' {:.2}\" {}", degrees, minutes, seconds, direction)
 }
 
 impl<'a> From<&App> for Skyplot<'a> {

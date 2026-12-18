@@ -15,6 +15,7 @@ use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
 use crate::widgets::plots::position_plot::PositionPlot;
+use crate::widgets::plots::scatter_plot::ScatterPlot;
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
@@ -103,7 +104,6 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
 
     let time_block = Block::bordered().title("Time").style(THEME.borders);
     let position_block = Block::bordered().title("Position").style(THEME.borders);
-    let scatter_block = Block::bordered().title("Scatter plot").style(THEME.borders);
 
     let lines = vec![
         Line::from(format!(
@@ -140,6 +140,9 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .style(THEME.content)
         .with_hover(app.mouse_position);
     let history = app.nav_history.recent(POSITION_PLOT_SPAN);
+    let scatter_plot = ScatterPlot::from_history(&history)
+        .block(Block::bordered().title("Scatter plot").style(THEME.borders))
+        .style(THEME.content);
     let position_plots = PositionPlot::from_history(&history)
         .block(
             Block::bordered()
@@ -150,8 +153,8 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
 
     frame.render_widget(time_block, time_area);
     frame.render_widget(position_text, position_area);
-    frame.render_widget(scatter_block, scatter_area);
     frame.render_widget(signals_monitor, signals_monitor_area);
+    frame.render_widget(scatter_plot, scatter_area);
     frame.render_widget(position_plots, chartsplot_area);
     frame.render_widget(skyplot, skyplot_area);
 }

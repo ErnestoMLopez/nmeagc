@@ -1,4 +1,5 @@
 pub mod position_plot;
+pub mod scatter_plot;
 
 use std::ops::Range;
 

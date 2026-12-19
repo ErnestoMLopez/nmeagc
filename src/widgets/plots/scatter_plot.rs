@@ -50,7 +50,7 @@ impl<'a> Widget for ScatterPlot<'a> {
 
         let dataset = Dataset::default()
             .data(self.data.east_north.points())
-            .marker(Marker::Dot)
+            .marker(Marker::Braille)
             .graph_type(GraphType::Scatter)
             .fg(Color::White);
 
@@ -164,6 +164,8 @@ fn round_bound(extent: f64) -> f64 {
     let normalized = target / magnitude;
     let step = if normalized <= 1.0 {
         1.0
+    } else if normalized <= 1.5 {
+        1.5
     } else if normalized <= 2.0 {
         2.0
     } else if normalized <= 5.0 {
@@ -274,7 +276,8 @@ mod tests {
     #[test]
     fn bounds_round_up_with_a_margin() {
         assert_eq!(round_bound(3.2), 5.0);
-        assert_eq!(round_bound(120.0), 200.0);
+        assert_eq!(round_bound(120.0), 150.0);
+        assert_eq!(round_bound(180.0), 200.0);
         assert_eq!(round_bound(0.0), 1.0);
     }
 
@@ -304,8 +307,8 @@ mod tests {
 
         assert!(rendered.contains("East [m]"));
         assert!(rendered.contains("North [m]"));
-        assert!(rendered.contains("-200.0"));
+        assert!(rendered.contains("-150.0"));
         assert!(rendered.contains("0.0"));
-        assert!(rendered.contains("200.0"));
+        assert!(rendered.contains("150.0"));
     }
 }

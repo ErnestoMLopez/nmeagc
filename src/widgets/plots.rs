@@ -202,6 +202,97 @@ impl From<SolutionStatus> for Marker {
     }
 }
 
+/// Unit used to display a linear axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LengthUnit {
+    Meters,
+    Kilometers,
+}
+
+impl LengthUnit {
+    /// Selects kilometers or meters based on the maximum extent to provide a better label
+    /// display.
+    fn from_max_meters(max_meters: f64) -> Self {
+        if max_meters > 1000.0 {
+            Self::Kilometers
+        } else {
+            Self::Meters
+        }
+    }
+
+    fn title(self, axis: &str) -> String {
+        let suffix = match self {
+            Self::Meters => "m",
+            Self::Kilometers => "km",
+        };
+
+        format!("{axis} [{suffix}]")
+    }
+
+    fn decimals(self) -> usize {
+        1
+    }
+
+    /// Number of display units covered by one meter.
+    fn scale(self) -> f64 {
+        match self {
+            Self::Meters => 1.0,
+            Self::Kilometers => 1.0 / 1000.0,
+        }
+    }
+}
+
+/// Unit used to display a time axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeUnit {
+    Seconds,
+    Minutes,
+    Hours,
+    Days,
+}
+
+impl TimeUnit {
+    /// Selects days, hours, minutes or seconds as the time unit based on the maximum seconds count
+    /// to provide a better label display.
+    fn from_max_seconds(max_seconds: f64) -> Self {
+        if max_seconds > 86_400.0 {
+            Self::Days
+        } else if max_seconds > 3600.0 {
+            Self::Hours
+        } else if max_seconds > 60.0 {
+            Self::Minutes
+        } else {
+            Self::Seconds
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Seconds => "Time [s]",
+            Self::Minutes => "Time [m]",
+            Self::Hours => "Time [h]",
+            Self::Days => "Time [d]",
+        }
+    }
+
+    /// Number of decimals needed to keep the axis labels distinct for the given range.
+    fn decimals(self, x_min: f64, x_max: f64) -> usize {
+        let step = (x_max - x_min) / 2.0;
+
+        (-step.log10()).ceil().clamp(0.0, 4.0) as usize
+    }
+
+    /// Number of display units covered by one second.
+    fn scale(self) -> f64 {
+        match self {
+            Self::Seconds => 1.0,
+            Self::Minutes => 1.0 / 60.0,
+            Self::Hours => 1.0 / 3600.0,
+            Self::Days => 1.0 / 86_400.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;

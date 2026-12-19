@@ -8,7 +8,7 @@ use ratatui::widgets::{
 };
 use strum::IntoEnumIterator;
 
-use super::{SeriesData, SolutionStatus};
+use super::{LengthUnit, SeriesData, SolutionStatus, TimeUnit};
 use crate::gnss::NavigationHistoryEntry;
 
 pub struct PositionPlot<'a> {
@@ -47,7 +47,7 @@ impl<'a> PositionPlot<'a> {
             Series {
                 data: &self.data.latitude,
                 name: "Latitude",
-                y_title: "Lat [°]",
+                y_title: "Lat [°]".to_string(),
                 y_decimals: 1,
                 min_y_pad: 1e-6,
                 show_x_axis: false,
@@ -55,7 +55,7 @@ impl<'a> PositionPlot<'a> {
             Series {
                 data: &self.data.longitude,
                 name: "Longitude",
-                y_title: "Lon [°]",
+                y_title: "Lon [°]".to_string(),
                 y_decimals: 1,
                 min_y_pad: 1e-6,
                 show_x_axis: false,
@@ -63,7 +63,7 @@ impl<'a> PositionPlot<'a> {
             Series {
                 data: &self.data.altitude,
                 name: "Altitude",
-                y_title: self.data.altitude_unit.title(),
+                y_title: self.data.altitude_unit.title("Alt"),
                 y_decimals: self.data.altitude_unit.decimals(),
                 min_y_pad: altitude_min_y_pad,
                 show_x_axis: true,
@@ -73,7 +73,7 @@ impl<'a> PositionPlot<'a> {
 
     fn series_chart<'b>(
         &self,
-        series: &Series<'b>,
+        series: &'b Series<'b>,
         bounds: PlotBounds,
         label_width: usize,
         time_decimals: usize,
@@ -100,7 +100,7 @@ impl<'a> PositionPlot<'a> {
             x_axis
         };
         let y_axis = Axis::default()
-            .title(series.y_title)
+            .title(series.y_title.as_str())
             .style(Style::default().white())
             .bounds([bounds.y_min, bounds.y_max])
             .labels(series.y_labels(bounds, label_width));
@@ -239,7 +239,7 @@ struct PositionPlotData {
     longitude: SeriesData,
     altitude: SeriesData,
     time_unit: TimeUnit,
-    altitude_unit: AltitudeUnit,
+    altitude_unit: LengthUnit,
 }
 
 impl PositionPlotData {
@@ -259,7 +259,7 @@ impl PositionPlotData {
             .fold(0.0, f64::max);
 
         let time_unit = TimeUnit::from_max_seconds(max_time);
-        let altitude_unit = AltitudeUnit::from_max_meters(max_altitude);
+        let altitude_unit = LengthUnit::from_max_meters(max_altitude);
         let time_scale = time_unit.scale();
         let altitude_scale = altitude_unit.scale();
 
@@ -284,7 +284,7 @@ impl PositionPlotData {
 struct Series<'a> {
     data: &'a SeriesData,
     name: &'a str,
-    y_title: &'a str,
+    y_title: String,
     y_decimals: usize,
     min_y_pad: f64,
     show_x_axis: bool,
@@ -350,95 +350,6 @@ fn format_span(span_seconds: f64) -> String {
     } else {
         let seconds = span_seconds as i32;
         format!("{} s", seconds)
-    }
-}
-
-/// Unit used to display the time axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimeUnit {
-    Seconds,
-    Minutes,
-    Hours,
-    Days,
-}
-
-impl TimeUnit {
-    /// Selects days, hours, minutes or seconds as the time unit based on the maximum seconds count
-    /// to provide a better label display.
-    fn from_max_seconds(max_seconds: f64) -> Self {
-        if max_seconds > 86_400.0 {
-            Self::Days
-        } else if max_seconds > 3600.0 {
-            Self::Hours
-        } else if max_seconds > 60.0 {
-            Self::Minutes
-        } else {
-            Self::Seconds
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Seconds => "Time [s]",
-            Self::Minutes => "Time [m]",
-            Self::Hours => "Time [h]",
-            Self::Days => "Time [d]",
-        }
-    }
-
-    /// Number of decimals needed to keep the axis labels distinct for the given range.
-    fn decimals(self, x_min: f64, x_max: f64) -> usize {
-        let step = (x_max - x_min) / 2.0;
-
-        (-step.log10()).ceil().clamp(0.0, 4.0) as usize
-    }
-
-    /// Number of display units covered by one second.
-    fn scale(self) -> f64 {
-        match self {
-            Self::Seconds => 1.0,
-            Self::Minutes => 1.0 / 60.0,
-            Self::Hours => 1.0 / 3600.0,
-            Self::Days => 1.0 / 86_400.0,
-        }
-    }
-}
-
-/// Unit used to display the altitude axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AltitudeUnit {
-    Meters,
-    Kilometers,
-}
-
-impl AltitudeUnit {
-    /// Selects kilometers or meters as the altitude unit based on the maximum altitude to provide a
-    /// better label display.
-    fn from_max_meters(max_meters: f64) -> Self {
-        if max_meters > 1000.0 {
-            Self::Kilometers
-        } else {
-            Self::Meters
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Meters => "Alt [m]",
-            Self::Kilometers => "Alt [km]",
-        }
-    }
-
-    fn decimals(self) -> usize {
-        1
-    }
-
-    /// Number of display units covered by one meter.
-    fn scale(self) -> f64 {
-        match self {
-            Self::Meters => 1.0,
-            Self::Kilometers => 1.0 / 1000.0,
-        }
     }
 }
 
@@ -563,7 +474,7 @@ mod tests {
         Series {
             data,
             name: "",
-            y_title: "",
+            y_title: String::new(),
             y_decimals: 1,
             min_y_pad: 1.0,
             show_x_axis: false,
@@ -681,7 +592,7 @@ mod tests {
         ]));
 
         assert_eq!(short.time_unit, TimeUnit::Seconds);
-        assert_eq!(short.altitude_unit, AltitudeUnit::Meters);
+        assert_eq!(short.altitude_unit, LengthUnit::Meters);
 
         let medium = PositionPlotData::from_history(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
@@ -689,7 +600,7 @@ mod tests {
         ]));
 
         assert_eq!(medium.time_unit, TimeUnit::Minutes);
-        assert_eq!(medium.altitude_unit, AltitudeUnit::Meters);
+        assert_eq!(medium.altitude_unit, LengthUnit::Meters);
 
         let long = PositionPlotData::from_history(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
@@ -697,7 +608,7 @@ mod tests {
         ]));
 
         assert_eq!(long.time_unit, TimeUnit::Hours);
-        assert_eq!(long.altitude_unit, AltitudeUnit::Kilometers);
+        assert_eq!(long.altitude_unit, LengthUnit::Kilometers);
 
         let very_long = PositionPlotData::from_history(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
@@ -705,7 +616,7 @@ mod tests {
         ]));
 
         assert_eq!(very_long.time_unit, TimeUnit::Days);
-        assert_eq!(very_long.altitude_unit, AltitudeUnit::Meters);
+        assert_eq!(very_long.altitude_unit, LengthUnit::Meters);
     }
 
     #[test]
@@ -728,11 +639,8 @@ mod tests {
         assert_eq!(TimeUnit::from_max_seconds(3600.0), TimeUnit::Minutes);
         assert_eq!(TimeUnit::from_max_seconds(60.1), TimeUnit::Minutes);
         assert_eq!(TimeUnit::from_max_seconds(60.0), TimeUnit::Seconds);
-        assert_eq!(AltitudeUnit::from_max_meters(1000.0), AltitudeUnit::Meters);
-        assert_eq!(
-            AltitudeUnit::from_max_meters(1000.1),
-            AltitudeUnit::Kilometers
-        );
+        assert_eq!(LengthUnit::from_max_meters(1000.0), LengthUnit::Meters);
+        assert_eq!(LengthUnit::from_max_meters(1000.1), LengthUnit::Kilometers);
     }
 
     #[test]
@@ -749,10 +657,10 @@ mod tests {
 
     #[test]
     fn altitude_units_select_the_axis_labels() {
-        assert_eq!(AltitudeUnit::Kilometers.title(), "Alt [km]");
-        assert_eq!(AltitudeUnit::Kilometers.decimals(), 1);
-        assert_eq!(AltitudeUnit::Meters.title(), "Alt [m]");
-        assert_eq!(AltitudeUnit::Meters.decimals(), 1);
+        assert_eq!(LengthUnit::Kilometers.title("Alt"), "Alt [km]");
+        assert_eq!(LengthUnit::Kilometers.decimals(), 1);
+        assert_eq!(LengthUnit::Meters.title("Alt"), "Alt [m]");
+        assert_eq!(LengthUnit::Meters.decimals(), 1);
     }
 
     #[test]

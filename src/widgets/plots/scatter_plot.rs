@@ -155,6 +155,8 @@ impl ScatterPlotData {
 
     /// Returns the half-width of the square plotting area, or `None` when there are no points.
     fn bound(&self) -> Option<f64> {
+        const MIN_BOUND: f64 = 0.1;
+
         if self.east_north.points().is_empty() {
             return None;
         }
@@ -166,7 +168,10 @@ impl ScatterPlotData {
             .flat_map(|&(east, north)| [east.abs(), north.abs()])
             .fold(0.0, f64::max);
 
-        Some(round_bound(extent))
+        let padded = 1.05 * extent;
+        let rounded = (padded * 10.0).ceil() / 10.0;
+
+        Some(rounded.max(MIN_BOUND))
     }
 
     /// Groups points by their solution status and relative age level, borrowing directly from the
@@ -209,31 +214,6 @@ impl ScatterPlotData {
 
         groups
     }
-}
-
-/// Rounds the extent up to a value that is easy to read on an axis, keeping a small margin.
-fn round_bound(extent: f64) -> f64 {
-    let target = extent * 1.05;
-
-    if !target.is_finite() || target <= 0.0 {
-        return 1.0;
-    }
-
-    let magnitude = 10f64.powf(target.log10().floor());
-    let normalized = target / magnitude;
-    let step = if normalized <= 1.0 {
-        1.0
-    } else if normalized <= 1.5 {
-        1.5
-    } else if normalized <= 2.0 {
-        2.0
-    } else if normalized <= 5.0 {
-        5.0
-    } else {
-        10.0
-    };
-
-    step * magnitude
 }
 
 fn render_placeholder(style: Style, area: Rect, buf: &mut Buffer, text: &str) {
@@ -435,6 +415,14 @@ mod tests {
             .join("\n")
     }
 
+    fn data_with_extent(extent: f64) -> ScatterPlotData {
+        let samples = [sample(0.0, 0.0, 0.0, Some(0.0), SolutionType::Sps3D)];
+        ScatterPlotData {
+            east_north: SeriesData::from_samples(&samples, |_| Some((0.0, extent))),
+            length_unit: LengthUnit::Meters,
+        }
+    }
+
     #[test]
     fn empty_history_renders_a_placeholder() {
         let rendered = render_to_string(ScatterPlot::from_history(&[]), 40, 12);
@@ -474,11 +462,16 @@ mod tests {
     }
 
     #[test]
-    fn bounds_round_up_with_a_margin() {
-        assert_eq!(round_bound(3.2), 5.0);
-        assert_eq!(round_bound(120.0), 150.0);
-        assert_eq!(round_bound(180.0), 200.0);
-        assert_eq!(round_bound(0.0), 1.0);
+    fn bounds_round_to_the_nearest_tenth_with_a_margin() {
+        assert_eq!(data_with_extent(3.2).bound(), Some(3.4));
+        assert_eq!(data_with_extent(120.0).bound(), Some(126.0));
+        assert_eq!(data_with_extent(180.0).bound(), Some(189.0));
+    }
+
+    #[test]
+    fn bounds_keep_a_visible_minimum_and_cover_the_extent() {
+        assert_eq!(data_with_extent(0.0).bound(), Some(0.1));
+        assert_eq!(data_with_extent(0.11).bound(), Some(0.2));
     }
 
     #[test]
@@ -649,7 +642,7 @@ mod tests {
             length_unit: LengthUnit::Meters,
         };
 
-        assert_eq!(data.bound(), Some(5.0));
+        assert_eq!(data.bound(), Some(3.4));
     }
 
     #[test]
@@ -720,12 +713,14 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
             sample(1.0, 53.001, -150.0, Some(0.0), SolutionType::Sps3D),
         ];
-        let rendered = render_to_string(ScatterPlot::from_history(&samples), 60, 20);
+        let plot = ScatterPlot::from_history(&samples);
+        let bound = plot.data.bound().unwrap();
+        let rendered = render_to_string(plot, 60, 20);
 
         assert!(rendered.contains("East [m]"));
         assert!(rendered.contains("North [m]"));
-        assert!(rendered.contains("-150.0"));
+        assert!(rendered.contains(&format!("{:.1}", -bound)));
         assert!(rendered.contains("0.0"));
-        assert!(rendered.contains("150.0"));
+        assert!(rendered.contains(&format!("{:.1}", bound)));
     }
 }

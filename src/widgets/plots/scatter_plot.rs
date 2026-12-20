@@ -44,6 +44,20 @@ impl<'a> ScatterPlot<'a> {
         self.style = style.into();
         self
     }
+
+    fn render_placeholder(&self, area: Rect, buf: &mut Buffer, text: &str) {
+        let layout = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ]);
+        let [_, line_area, _] = area.layout(&layout);
+
+        Paragraph::new(text)
+            .alignment(Alignment::Center)
+            .style(self.style)
+            .render(line_area, buf);
+    }
 }
 
 impl<'a> Widget for ScatterPlot<'a> {
@@ -52,7 +66,7 @@ impl<'a> Widget for ScatterPlot<'a> {
         self.block.as_ref().render(area, buf);
 
         let Some(bound) = self.data.bound() else {
-            render_placeholder(self.style, widget_area, buf, "Waiting for position data...");
+            self.render_placeholder(widget_area, buf, "Waiting for position data...");
             return;
         };
 
@@ -214,20 +228,6 @@ impl ScatterPlotData {
 
         groups
     }
-}
-
-fn render_placeholder(style: Style, area: Rect, buf: &mut Buffer, text: &str) {
-    let layout = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ]);
-    let [_, line_area, _] = area.layout(&layout);
-
-    Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .style(style)
-        .render(line_area, buf);
 }
 
 /// Relative age level of a scatter point, where zero is newest and [`Self::COUNT`] - 1 is oldest.

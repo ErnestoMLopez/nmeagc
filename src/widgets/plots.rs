@@ -16,6 +16,7 @@ const GAP_FACTOR: f64 = 1.5;
 #[derive(Debug, Default)]
 struct SeriesData {
     points: Vec<(f64, f64)>,
+    elapsed: Vec<f64>,
     runs: Vec<RunSpan>,
 }
 
@@ -29,6 +30,7 @@ struct RunSpan {
 struct SeriesRun<'a> {
     status: SolutionStatus,
     points: &'a [(f64, f64)],
+    elapsed: &'a [f64],
 }
 
 impl SeriesData {
@@ -68,6 +70,7 @@ impl SeriesData {
         let max_gap = min_interval.map(|interval| interval * GAP_FACTOR);
 
         let mut points = Vec::with_capacity(samples.len());
+        let mut elapsed = Vec::with_capacity(samples.len());
         let mut runs = Vec::new();
         let mut run_start = 0;
         let mut run_status: Option<SolutionStatus> = None;
@@ -109,6 +112,7 @@ impl SeriesData {
             }
 
             points.push((x, y));
+            elapsed.push(sample.elapsed);
             previous_elapsed = Some(sample.elapsed);
         }
 
@@ -119,7 +123,11 @@ impl SeriesData {
             });
         }
 
-        Self { points, runs }
+        Self {
+            points,
+            elapsed,
+            runs,
+        }
     }
 
     /// Returns each run as a slice over this series' points.
@@ -127,16 +135,31 @@ impl SeriesData {
         self.runs.iter().map(|run| SeriesRun {
             status: run.status,
             points: &self.points[run.range.clone()],
+            elapsed: &self.elapsed[run.range.clone()],
         })
     }
 
     fn points(&self) -> &[(f64, f64)] {
         &self.points
     }
+
+    /// Returns the oldest and newest elapsed times among the kept points.
+    fn elapsed_range(&self) -> Option<(f64, f64)> {
+        let mut elapsed = self
+            .elapsed
+            .iter()
+            .copied()
+            .filter(|elapsed| elapsed.is_finite());
+        let first = elapsed.next()?;
+
+        Some(elapsed.fold((first, first), |(oldest, newest), elapsed| {
+            (oldest.min(elapsed), newest.max(elapsed))
+        }))
+    }
 }
 
 /// Broad solution status used to style plot runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Hash)]
 enum SolutionStatus {
     Sps,
     Rtk,
@@ -196,7 +219,7 @@ impl From<SolutionStatus> for Marker {
             SolutionStatus::Rtk => Self::Braille,
             SolutionStatus::Filtered => Self::Braille,
             SolutionStatus::Propagated => Self::Dot,
-            SolutionStatus::Manual => Self::Custom('o'),
+            SolutionStatus::Manual => Self::Custom('■'),
             SolutionStatus::Invalid => Self::Custom('x'),
         }
     }
@@ -344,8 +367,27 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].status, SolutionStatus::Sps);
         assert_eq!(runs[0].points, &[(0.0, 0.0), (1.0, 1.0)]);
+        assert_eq!(runs[0].elapsed, &[0.0, 1.0]);
         assert_eq!(runs[1].status, SolutionStatus::Rtk);
         assert_eq!(runs[1].points, &[(2.0, 2.0)]);
+        assert_eq!(runs[1].elapsed, &[2.0]);
+    }
+
+    #[test]
+    fn elapsed_range_spans_the_kept_points() {
+        let samples = [
+            sample(0.0, 1.0, 0.0, Some(10.0), SolutionType::Sps3D),
+            sample(1.0, 2.0, 0.0, None, SolutionType::Sps3D),
+            sample(3.0, 3.0, 0.0, Some(30.0), SolutionType::Sps3D),
+        ];
+        let data = SeriesData::from_samples(&samples, |sample| {
+            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+        });
+        let runs: Vec<_> = data.runs().collect();
+
+        assert_eq!(data.elapsed_range(), Some((0.0, 3.0)));
+        assert_eq!(runs[0].elapsed, &[0.0]);
+        assert_eq!(runs[1].elapsed, &[3.0]);
     }
 
     #[test]
@@ -447,6 +489,16 @@ mod tests {
         for (index, color) in colors.iter().enumerate() {
             assert!(!colors[index + 1..].contains(color));
         }
+    }
+
+    #[test]
+    fn solution_statuses_map_to_solution_kind_markers() {
+        assert_eq!(Marker::from(SolutionStatus::Sps), Marker::Braille);
+        assert_eq!(Marker::from(SolutionStatus::Rtk), Marker::Braille);
+        assert_eq!(Marker::from(SolutionStatus::Filtered), Marker::Braille);
+        assert_eq!(Marker::from(SolutionStatus::Propagated), Marker::Dot);
+        assert_eq!(Marker::from(SolutionStatus::Manual), Marker::Custom('■'));
+        assert_eq!(Marker::from(SolutionStatus::Invalid), Marker::Custom('x'));
     }
 
     #[test]

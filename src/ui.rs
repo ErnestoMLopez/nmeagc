@@ -15,7 +15,7 @@ use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
 use crate::widgets::plots::position_plot::PositionPlot;
-use crate::widgets::plots::scatter_plot::ScatterPlot;
+use crate::widgets::plots::scatter_plot::{Colormap, ScatterPlot};
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
@@ -142,6 +142,7 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
     let history = app.nav_history.recent(POSITION_PLOT_SPAN);
     let scatter_plot = ScatterPlot::from_history(&history)
         .block(Block::bordered().title("Scatter plot").style(THEME.borders))
+        .colormap(Colormap::Viridis)
         .style(THEME.content);
     let position_plots = PositionPlot::from_history(&history)
         .block(

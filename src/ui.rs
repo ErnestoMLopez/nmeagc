@@ -92,7 +92,7 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
     let layout = Layout::vertical([
         Constraint::Max(4),
         Constraint::Fill(1),
-        Constraint::Length(left_area.width / 2),
+        Constraint::Length(left_area.width / 2 + ScatterPlot::LEGEND_HEIGHT),
     ]);
     let [time_area, position_area, scatter_area] = left_area.layout(&layout);
 

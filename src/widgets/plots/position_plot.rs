@@ -8,7 +8,7 @@ use ratatui::widgets::{
 };
 use strum::IntoEnumIterator;
 
-use super::{LengthUnit, SeriesData, SolutionStatus, TimeUnit};
+use super::{LengthUnit, SeriesData, SolutionStatus, TimeUnit, format_span};
 use crate::gnss::NavigationHistoryEntry;
 
 pub struct PositionPlot<'a> {
@@ -323,33 +323,6 @@ impl<'a> Series<'a> {
             format!("{:.*}", self.y_decimals, bounds.y_min),
             format!("{:.*}", self.y_decimals, bounds.y_max),
         ]
-    }
-}
-
-fn format_span(span_seconds: f64) -> String {
-    if span_seconds >= 3600.0 {
-        let hours = span_seconds.div_euclid(3600.0) as i32;
-        let seconds = span_seconds.rem_euclid(3600.0) as i32;
-        if seconds >= 60 {
-            let minutes = seconds / 60;
-            let seconds = seconds % 60;
-            format!("{} h {} m {} s", hours, minutes, seconds)
-        } else if seconds > 0 {
-            format!("{} h {} s", hours, seconds)
-        } else {
-            format!("{} h", hours)
-        }
-    } else if span_seconds >= 60.0 {
-        let minutes = span_seconds.div_euclid(60.0) as i32;
-        let seconds = span_seconds.rem_euclid(60.0) as i32;
-        if seconds > 0 {
-            format!("{} m {} s", minutes, seconds)
-        } else {
-            format!("{} m", minutes)
-        }
-    } else {
-        let seconds = span_seconds as i32;
-        format!("{} s", seconds)
     }
 }
 

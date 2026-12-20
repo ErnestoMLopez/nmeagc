@@ -1,12 +1,17 @@
+use std::iter;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::Marker;
-use ratatui::widgets::{Axis, Block, BlockExt, Chart, Dataset, GraphType, Paragraph, Widget};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{
+    Axis, Block, BlockExt, BorderType, Borders, Chart, Dataset, GraphType, Paragraph, Widget,
+};
 
 use crate::frames::{Ellipsoid, Lla, LocalFrame};
 use crate::gnss::NavigationHistoryEntry;
-use crate::widgets::plots::{LengthUnit, SeriesData, SolutionStatus};
+use crate::widgets::plots::{LengthUnit, SeriesData, SolutionStatus, format_span};
 
 pub struct ScatterPlot<'a> {
     data: ScatterPlotData,
@@ -58,6 +63,60 @@ impl<'a> ScatterPlot<'a> {
             .style(self.style)
             .render(line_area, buf);
     }
+
+    fn render_legend(&self, area: Rect, buf: &mut Buffer, span_seconds: f64) {
+        let gradient = Line::from_iter(
+            iter::once(Span::styled("New ", self.style))
+                .chain(
+                    (0..SolutionAgeLevel::COUNT)
+                        .flat_map(|level| iter::repeat_n(level, 3))
+                        .map(|level| {
+                            Span::styled(
+                                "█",
+                                self.style.fg(self.colormap.color(SolutionAgeLevel(level))),
+                            )
+                        }),
+                )
+                .chain(iter::once(Span::styled(
+                    format!(" Old (span: {})", format_span(span_seconds)),
+                    self.style,
+                ))),
+        )
+        .centered();
+
+        let markers = Line::from_iter(Self::MARKER_LEGEND.iter().enumerate().flat_map(
+            |(index, &(status, label))| {
+                let separator = (index > 0).then_some(Span::raw("    "));
+                let symbol = Span::styled(status.glyph(), self.style);
+                let label = Span::styled(format!(" {label}"), self.style);
+
+                [separator, Some(symbol), Some(label)].into_iter().flatten()
+            },
+        ))
+        .centered();
+
+        Paragraph::new(Text::from(vec![gradient, markers]))
+            .block(
+                Block::new()
+                    .border_type(BorderType::LightDoubleDashed)
+                    .borders(Borders::TOP),
+            )
+            .style(self.style)
+            .render(area, buf);
+    }
+
+    /// Height of the scatter plot legend: top border, gradient line, and marker line.
+    pub const LEGEND_HEIGHT: u16 = 3;
+
+    /// Marker kinds shown in the scatter plot legend.
+    ///
+    /// SPS, RTK, and filtered solutions all share the estimated-solution braille marker.
+    const MARKER_LEGEND: [(SolutionStatus, &'static str); 4] = [
+        (SolutionStatus::Sps, "Estimated"),
+        (SolutionStatus::Propagated, "Propagated"),
+        (SolutionStatus::Manual, "Manual"),
+        (SolutionStatus::Invalid, "Invalid"),
+    ];
 }
 
 impl<'a> Widget for ScatterPlot<'a> {
@@ -69,6 +128,26 @@ impl<'a> Widget for ScatterPlot<'a> {
             self.render_placeholder(widget_area, buf, "Waiting for position data...");
             return;
         };
+
+        let span_seconds = self
+            .data
+            .east_north
+            .elapsed_range()
+            .map_or(0.0, |(oldest, newest)| newest - oldest);
+
+        let (chart_area, legend_area) = if widget_area.height < 8 {
+            (widget_area, None)
+        } else {
+            let layout =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(Self::LEGEND_HEIGHT)]);
+            let [chart_area, legend_area] = layout.areas(widget_area);
+
+            (chart_area, Some(legend_area))
+        };
+
+        if let Some(legend_area) = legend_area {
+            self.render_legend(legend_area, buf, span_seconds);
+        }
 
         let datasets = self
             .data
@@ -107,7 +186,7 @@ impl<'a> Widget for ScatterPlot<'a> {
             .x_axis(x_axis)
             .y_axis(y_axis)
             .style(self.style)
-            .render(widget_area, buf);
+            .render(chart_area, buf);
     }
 }
 
@@ -394,13 +473,7 @@ mod tests {
         entry
     }
 
-    fn render_to_string(widget: impl Widget, width: u16, height: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| frame.render_widget(widget, frame.area()))
-            .unwrap();
-
-        let buffer = terminal.backend().buffer();
+    fn buffer_to_string(buffer: &Buffer) -> String {
         (0..buffer.area.height)
             .map(|y| {
                 (0..buffer.area.width)
@@ -409,6 +482,15 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn render_to_string(widget: impl Widget, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(widget, frame.area()))
+            .unwrap();
+
+        buffer_to_string(terminal.backend().buffer())
     }
 
     fn data_with_extent(extent: f64) -> ScatterPlotData {
@@ -656,22 +738,25 @@ mod tests {
                 frame.render_widget(ScatterPlot::from_history(&samples), frame.area());
             })
             .unwrap();
-        let cells = terminal.backend().buffer().content();
+        let buffer = terminal.backend().buffer();
+        let chart_cells =
+            &buffer.content()[..usize::from(buffer.area.height - ScatterPlot::LEGEND_HEIGHT)
+                * usize::from(buffer.area.width)];
         let colormap = Colormap::default();
 
         assert!(
-            cells
+            chart_cells
                 .iter()
                 .any(|cell| cell.fg == colormap.color(SolutionAgeLevel(7)))
         );
         assert!(
-            cells
+            chart_cells
                 .iter()
                 .any(|cell| cell.fg == colormap.color(SolutionAgeLevel(0)))
         );
-        assert!(cells.iter().any(|cell| cell.symbol() == "■"));
-        assert!(cells.iter().any(|cell| cell.symbol() == "x"));
-        assert!(cells.iter().any(|cell| cell.symbol() == "•"));
+        assert!(chart_cells.iter().any(|cell| cell.symbol() == "■"));
+        assert!(chart_cells.iter().any(|cell| cell.symbol() == "x"));
+        assert!(chart_cells.iter().any(|cell| cell.symbol() == "•"));
     }
 
     #[test]
@@ -689,18 +774,107 @@ mod tests {
                 );
             })
             .unwrap();
-        let cells = terminal.backend().buffer().content();
+        let buffer = terminal.backend().buffer();
+        let chart_cells =
+            &buffer.content()[..usize::from(buffer.area.height - ScatterPlot::LEGEND_HEIGHT)
+                * usize::from(buffer.area.width)];
 
         assert!(
-            cells
+            chart_cells
                 .iter()
                 .any(|cell| cell.fg == Colormap::Viridis.color(SolutionAgeLevel(7)))
         );
         assert!(
-            cells
+            chart_cells
                 .iter()
                 .any(|cell| cell.fg == Colormap::Viridis.color(SolutionAgeLevel(0)))
         );
+    }
+
+    #[test]
+    fn legend_renders_gradient_span_and_markers() {
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
+            sample(40.0, 53.0008, -150.0, Some(0.0), SolutionType::Invalid),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(ScatterPlot::from_history(&samples), frame.area());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let legend_top = buffer.area.height - ScatterPlot::LEGEND_HEIGHT;
+
+        let gradient: Vec<_> = (0..buffer.area.width)
+            .map(|x| &buffer[(x, legend_top + 1)])
+            .filter(|cell| cell.symbol() == "█")
+            .map(|cell| cell.fg)
+            .collect();
+        let expected: Vec<_> = (0..SolutionAgeLevel::COUNT)
+            .flat_map(|level| {
+                let color = Colormap::default().color(SolutionAgeLevel(level));
+                [color; 3]
+            })
+            .collect();
+        assert_eq!(gradient, expected);
+
+        let marker_row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, legend_top + 2)].symbol())
+            .collect();
+        assert!(marker_row.contains("⣿ Estimated"));
+        assert!(marker_row.contains("• Propagated"));
+        assert!(marker_row.contains("■ Manual"));
+        assert!(marker_row.contains("x Invalid"));
+
+        let rendered = buffer_to_string(buffer);
+        assert!(rendered.contains("New "));
+        assert!(rendered.contains("Old (span: 40 s)"));
+        assert!(rendered.contains('╌'));
+    }
+
+    #[test]
+    fn legend_uses_the_selected_colormap() {
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
+            sample(40.0, 53.0008, -150.0, Some(0.0), SolutionType::Sps3D),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    ScatterPlot::from_history(&samples).colormap(Colormap::Viridis),
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let legend_top = buffer.area.height - ScatterPlot::LEGEND_HEIGHT;
+
+        let gradient: Vec<_> = (0..buffer.area.width)
+            .map(|x| &buffer[(x, legend_top + 1)])
+            .filter(|cell| cell.symbol() == "█")
+            .map(|cell| cell.fg)
+            .collect();
+        let expected: Vec<_> = (0..SolutionAgeLevel::COUNT)
+            .flat_map(|level| {
+                let color = Colormap::Viridis.color(SolutionAgeLevel(level));
+                [color; 3]
+            })
+            .collect();
+        assert_eq!(gradient, expected);
+    }
+
+    #[test]
+    fn legend_is_skipped_in_short_areas() {
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
+            sample(1.0, 53.0001, -150.0, Some(0.0), SolutionType::Sps3D),
+        ];
+        let rendered = render_to_string(ScatterPlot::from_history(&samples), 60, 7);
+
+        assert!(!rendered.contains("Estimated"));
+        assert!(!rendered.contains("span"));
     }
 
     #[test]

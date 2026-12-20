@@ -180,6 +180,15 @@ impl SolutionStatus {
             Self::Invalid => "Invalid",
         }
     }
+
+    const fn glyph(self) -> &'static str {
+        match self {
+            Self::Sps | Self::Rtk | Self::Filtered => "⣿",
+            Self::Propagated => "•",
+            Self::Manual => "■",
+            Self::Invalid => "x",
+        }
+    }
 }
 
 impl From<SolutionType> for SolutionStatus {
@@ -313,6 +322,34 @@ impl TimeUnit {
             Self::Hours => 1.0 / 3600.0,
             Self::Days => 1.0 / 86_400.0,
         }
+    }
+}
+
+/// Formats a time span in seconds with the largest practical units.
+fn format_span(span_seconds: f64) -> String {
+    if span_seconds >= 3600.0 {
+        let hours = span_seconds.div_euclid(3600.0) as i32;
+        let seconds = span_seconds.rem_euclid(3600.0) as i32;
+        if seconds >= 60 {
+            let minutes = seconds / 60;
+            let seconds = seconds % 60;
+            format!("{} h {} m {} s", hours, minutes, seconds)
+        } else if seconds > 0 {
+            format!("{} h {} s", hours, seconds)
+        } else {
+            format!("{} h", hours)
+        }
+    } else if span_seconds >= 60.0 {
+        let minutes = span_seconds.div_euclid(60.0) as i32;
+        let seconds = span_seconds.rem_euclid(60.0) as i32;
+        if seconds > 0 {
+            format!("{} m {} s", minutes, seconds)
+        } else {
+            format!("{} m", minutes)
+        }
+    } else {
+        let seconds = span_seconds as i32;
+        format!("{} s", seconds)
     }
 }
 

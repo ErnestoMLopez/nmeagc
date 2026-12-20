@@ -283,9 +283,7 @@ impl Colormap {
         Color::Rgb(channel(3.0), channel(2.0), channel(1.0))
     }
 
-    /// Approximates the MATLAB Turbo colormap with its official polynomial fit.
-    ///
-    /// `age_ratio` is zero for the newest points and one for the oldest.
+    /// An approximated version of MATLAB Turbo color map with its official polynomial fit.
     fn turbo(age_ratio: f64) -> Color {
         let x = 1.0 - age_ratio;
         let v4 = [1.0, x, x * x, x * x * x];
@@ -316,9 +314,7 @@ impl Colormap {
         )
     }
 
-    /// Matplotlib's Viridis colormap.
-    ///
-    /// `age_ratio` is zero for the newest points and one for the oldest.
+    /// Matplotlib's Viridis color map.
     fn viridis(age_ratio: f64) -> Color {
         let position = ((1.0 - age_ratio.clamp(0.0, 1.0)) * 255.0).round() as usize;
         let color = Colormap::VIRIDIS[position.min(Colormap::VIRIDIS.len() - 1)];

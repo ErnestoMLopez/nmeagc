@@ -66,9 +66,10 @@ impl<'a> ScatterPlot<'a> {
 
     fn render_legend(&self, area: Rect, buf: &mut Buffer, span_seconds: f64) {
         let gradient = Line::from_iter(
-            iter::once(Span::styled("New ", self.style))
+            iter::once(Span::styled("Old ", self.style))
                 .chain(
                     (0..SolutionAgeLevel::COUNT)
+                        .rev()
                         .flat_map(|level| iter::repeat_n(level, 3))
                         .map(|level| {
                             Span::styled(
@@ -78,7 +79,7 @@ impl<'a> ScatterPlot<'a> {
                         }),
                 )
                 .chain(iter::once(Span::styled(
-                    format!(" Old (span: {})", format_span(span_seconds)),
+                    format!(" New (span: {})", format_span(span_seconds)),
                     self.style,
                 ))),
         )

@@ -233,7 +233,7 @@ impl ScatterPlotData {
         let max_extent = data
             .points()
             .iter()
-            .flat_map(|(e, n)| [e.abs(), n.abs()])
+            .flat_map(|(east, north)| [east.abs(), north.abs()])
             .fold(0.0, f64::max);
         let length_unit = LengthUnit::from_max_meters(max_extent);
         let scale = length_unit.scale();
@@ -259,7 +259,7 @@ impl ScatterPlotData {
             .east_north
             .points()
             .iter()
-            .flat_map(|&(east, north)| [east.abs(), north.abs()])
+            .flat_map(|(east, north)| [east.abs(), north.abs()])
             .fold(0.0, f64::max);
 
         let padded = 1.05 * extent;

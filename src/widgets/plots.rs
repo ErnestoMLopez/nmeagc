@@ -130,6 +130,20 @@ impl SeriesData {
         }
     }
 
+    /// Scale the X coordinate of the [`SeriesData`] points
+    pub fn scale_x(&mut self, scale: f64) {
+        for (x, _) in &mut self.points {
+            *x *= scale;
+        }
+    }
+
+    /// Scale the Y coordinate of the [`SeriesData`] points
+    pub fn scale_y(&mut self, scale: f64) {
+        for (_, y) in &mut self.points {
+            *y *= scale;
+        }
+    }
+
     /// Returns each run as a slice over this series' points.
     fn runs(&self) -> impl Iterator<Item = SeriesRun<'_>> {
         self.runs.iter().map(|run| SeriesRun {

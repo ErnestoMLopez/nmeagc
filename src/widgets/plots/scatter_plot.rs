@@ -220,32 +220,29 @@ impl ScatterPlotData {
 
         let local_frame = LocalFrame::new(origin, Ellipsoid::WGS84);
 
-        let max_extent = history
+        let mut data = SeriesData::from_samples(history, |entry| {
+            let lla = Lla::new(
+                entry.latitude,
+                entry.longitude,
+                entry.altitude.unwrap_or_default(),
+            );
+            let enu = local_frame.lla_to_enu(lla);
+            Some((enu.east, enu.north))
+        });
+
+        let max_extent = data
+            .points()
             .iter()
-            .map(|entry| {
-                let lla = Lla::new(
-                    entry.latitude,
-                    entry.longitude,
-                    entry.altitude.unwrap_or_default(),
-                );
-                local_frame.lla_to_enu(lla)
-            })
-            .flat_map(|enu| [enu.east.abs(), enu.north.abs()])
-            .filter(|extent| extent.is_finite())
+            .flat_map(|(e, n)| [e.abs(), n.abs()])
             .fold(0.0, f64::max);
         let length_unit = LengthUnit::from_max_meters(max_extent);
         let scale = length_unit.scale();
 
+        data.scale_x(scale);
+        data.scale_y(scale);
+
         Self {
-            east_north: SeriesData::from_samples(history, |entry| {
-                let lla = Lla::new(
-                    entry.latitude,
-                    entry.longitude,
-                    entry.altitude.unwrap_or_default(),
-                );
-                let enu = local_frame.lla_to_enu(lla);
-                Some((enu.east * scale, enu.north * scale))
-            }),
+            east_north: data,
             length_unit,
         }
     }

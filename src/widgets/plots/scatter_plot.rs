@@ -219,18 +219,17 @@ impl ScatterPlotData {
             .unwrap_or_default();
 
         let local_frame = LocalFrame::new(origin, Ellipsoid::WGS84);
-        let to_enu = |entry: &NavigationHistoryEntry| {
-            let lla = Lla::new(
-                entry.latitude,
-                entry.longitude,
-                entry.altitude.unwrap_or_default(),
-            );
-            local_frame.lla_to_enu(lla)
-        };
 
         let max_extent = history
             .iter()
-            .map(to_enu)
+            .map(|entry| {
+                let lla = Lla::new(
+                    entry.latitude,
+                    entry.longitude,
+                    entry.altitude.unwrap_or_default(),
+                );
+                local_frame.lla_to_enu(lla)
+            })
             .flat_map(|enu| [enu.east.abs(), enu.north.abs()])
             .filter(|extent| extent.is_finite())
             .fold(0.0, f64::max);
@@ -239,7 +238,12 @@ impl ScatterPlotData {
 
         Self {
             east_north: SeriesData::from_samples(history, |entry| {
-                let enu = to_enu(entry);
+                let lla = Lla::new(
+                    entry.latitude,
+                    entry.longitude,
+                    entry.altitude.unwrap_or_default(),
+                );
+                let enu = local_frame.lla_to_enu(lla);
                 Some((enu.east * scale, enu.north * scale))
             }),
             length_unit,

@@ -200,21 +200,16 @@ struct ScatterPlotData {
 }
 
 impl ScatterPlotData {
-    /// Builds plot data anchored at the first visible position, selecting the display unit from
+    /// Builds plot data anchored at the first history entry, selecting the display unit from
     /// the largest horizontal extent in the history.
     fn from_history(history: &[NavigationHistoryEntry]) -> Self {
         let origin = history
-            .iter()
-            .find(|entry| {
-                entry.latitude.is_finite()
-                    && entry.longitude.is_finite()
-                    && entry.altitude.is_none_or(f64::is_finite)
-            })
+            .first()
             .map(|entry| {
                 Lla::new(
-                    entry.latitude,
-                    entry.longitude,
-                    entry.altitude.unwrap_or_default(),
+                    entry.latitude(),
+                    entry.longitude(),
+                    entry.altitude().unwrap_or_default(),
                 )
             })
             .unwrap_or_default();
@@ -223,9 +218,9 @@ impl ScatterPlotData {
 
         let mut data = SeriesData::from_samples(history, |entry| {
             let lla = Lla::new(
-                entry.latitude,
-                entry.longitude,
-                entry.altitude.unwrap_or_default(),
+                entry.latitude(),
+                entry.longitude(),
+                entry.altitude().unwrap_or_default(),
             );
             let enu = local_frame.lla_to_enu(lla);
             Some((enu.east, enu.north))
@@ -321,7 +316,7 @@ impl SolutionAgeLevel {
 
     fn from_elapsed(elapsed: f64, oldest: f64, newest: f64) -> Self {
         let span = newest - oldest;
-        if !span.is_finite() || span <= 0.0 || !elapsed.is_finite() {
+        if !span.is_finite() || span <= 0.0 {
             return Self(0);
         }
 
@@ -464,15 +459,14 @@ mod tests {
         altitude: Option<f64>,
         solution_type: SolutionType,
     ) -> NavigationHistoryEntry {
-        let mut entry = NavigationHistoryEntry::new(
+        NavigationHistoryEntry::new(
             DateTime::from_timestamp(0, 0).unwrap(),
             latitude,
             longitude,
             altitude,
             solution_type,
-        );
-        entry.elapsed = elapsed;
-        entry
+        )
+        .with_elapsed(elapsed)
     }
 
     fn buffer_to_string(buffer: &Buffer) -> String {
@@ -717,7 +711,7 @@ mod tests {
         ];
         let data = ScatterPlotData {
             east_north: SeriesData::from_samples(&samples, |sample| {
-                Some((sample.elapsed * 3.2, sample.elapsed * -3.2))
+                Some((sample.elapsed() * 3.2, sample.elapsed() * -3.2))
             }),
             length_unit: LengthUnit::Meters,
         };
@@ -814,6 +808,7 @@ mod tests {
             .map(|cell| cell.fg)
             .collect();
         let expected: Vec<_> = (0..SolutionAgeLevel::COUNT)
+            .rev()
             .flat_map(|level| {
                 let color = Colormap::default().color(SolutionAgeLevel(level));
                 [color; 3]
@@ -830,8 +825,8 @@ mod tests {
         assert!(marker_row.contains("x Invalid"));
 
         let rendered = buffer_to_string(buffer);
-        assert!(rendered.contains("New "));
-        assert!(rendered.contains("Old (span: 40 s)"));
+        assert!(rendered.contains("Old "));
+        assert!(rendered.contains("New (span: 40 s)"));
         assert!(rendered.contains('╌'));
     }
 
@@ -859,6 +854,7 @@ mod tests {
             .map(|cell| cell.fg)
             .collect();
         let expected: Vec<_> = (0..SolutionAgeLevel::COUNT)
+            .rev()
             .flat_map(|level| {
                 let color = Colormap::Viridis.color(SolutionAgeLevel(level));
                 [color; 3]

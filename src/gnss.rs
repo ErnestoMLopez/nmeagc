@@ -349,24 +349,24 @@ pub struct NavigationHistory<const N: usize> {
 #[derive(Debug, Clone)]
 pub struct NavigationHistoryEntry {
     /// UTC date and time of the navigation solution.
-    pub time: DateTime<Utc>,
+    time: DateTime<Utc>,
     /// Elapsed time in seconds since the first recorded entry.
     ///
     /// Assigned by [`NavigationHistory::add_entry`] when the entry is stored and ignored when the
     /// entry is inserted.
-    pub elapsed: f64,
+    elapsed: f64,
     /// Geodetic latitude (°)
-    pub latitude: f64,
+    latitude: f64,
     /// Geodetic longitude (°)
-    pub longitude: f64,
+    longitude: f64,
     /// Mean-Sea-Level altitude (m)
-    pub altitude: Option<f64>,
+    altitude: Option<f64>,
     /// Navigation solution type
-    pub solution_type: SolutionType,
+    solution_type: SolutionType,
 }
 
 impl NavigationHistoryEntry {
-    /// Creates an entry for insertion. [`Self::elapsed`] is assigned by the history when stored.
+    /// Creates an entry for insertion. The elapsed time is assigned by the history when stored.
     pub fn new(
         time: DateTime<Utc>,
         latitude: f64,
@@ -383,6 +383,51 @@ impl NavigationHistoryEntry {
             solution_type,
         }
     }
+
+    /// Returns the UTC date and time of the navigation solution.
+    pub fn time(&self) -> DateTime<Utc> {
+        self.time
+    }
+
+    /// Returns the elapsed time in seconds since the first recorded entry.
+    pub fn elapsed(&self) -> f64 {
+        self.elapsed
+    }
+
+    /// Returns the geodetic latitude (°).
+    pub fn latitude(&self) -> f64 {
+        self.latitude
+    }
+
+    /// Returns the geodetic longitude (°).
+    pub fn longitude(&self) -> f64 {
+        self.longitude
+    }
+
+    /// Returns the mean-sea-level altitude (m).
+    pub fn altitude(&self) -> Option<f64> {
+        self.altitude
+    }
+
+    /// Returns the navigation solution type.
+    pub fn solution_type(&self) -> SolutionType {
+        self.solution_type
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_elapsed(mut self, elapsed: f64) -> Self {
+        self.elapsed = elapsed;
+        self
+    }
+
+    /// Returns whether the entry contains valid coordinates and altitude.
+    fn is_valid(&self) -> bool {
+        self.latitude.is_finite()
+            && (-90.0..=90.0).contains(&self.latitude)
+            && self.longitude.is_finite()
+            && (-180.0..=180.0).contains(&self.longitude)
+            && self.altitude.is_none_or(f64::is_finite)
+    }
 }
 
 impl<const N: usize> NavigationHistory<N> {
@@ -397,7 +442,13 @@ impl<const N: usize> NavigationHistory<N> {
 
     /// Adds a new navigation solution to the history if it is at least the configured minimum
     /// interval after the last recorded entry.
+    ///
+    /// Entries with non-finite values or out-of-range coordinates are discarded.
     pub fn add_entry(&mut self, mut entry: NavigationHistoryEntry) {
+        if !entry.is_valid() {
+            return;
+        }
+
         let delta = self
             .entries
             .back()
@@ -586,8 +637,8 @@ mod tests {
         let recent = nav_history.recent(Duration::from_secs(1));
 
         assert_eq!(recent.len(), 2);
-        assert_eq!((recent[0].elapsed, recent[0].latitude), (1.0, 35.0));
-        assert_eq!((recent[1].elapsed, recent[1].latitude), (2.0, 36.0));
+        assert_eq!((recent[0].elapsed(), recent[0].latitude()), (1.0, 35.0));
+        assert_eq!((recent[1].elapsed(), recent[1].latitude()), (2.0, 36.0));
     }
 
     #[test]
@@ -622,23 +673,70 @@ mod tests {
         assert_eq!(recent.len(), 3);
         assert_eq!(
             (
-                recent[0].elapsed,
-                recent[0].latitude,
-                recent[0].solution_type
+                recent[0].elapsed(),
+                recent[0].latitude(),
+                recent[0].solution_type()
             ),
             (0.0, 34.0, SolutionType::Sps3D)
         );
         assert_eq!(
-            (recent[1].elapsed, recent[1].latitude, recent[1].altitude),
+            (
+                recent[1].elapsed(),
+                recent[1].latitude(),
+                recent[1].altitude()
+            ),
             (1.0, 35.0, None)
         );
         assert_eq!(
             (
-                recent[2].elapsed,
-                recent[2].latitude,
-                recent[2].solution_type
+                recent[2].elapsed(),
+                recent[2].latitude(),
+                recent[2].solution_type()
             ),
             (2.0, 36.0, SolutionType::RtkFixed)
+        );
+    }
+
+    #[test]
+    fn navigation_history_discards_entries_with_invalid_values() {
+        let mut nav_history = NavigationHistory::<16>::new(Duration::from_secs(1));
+        let start = DateTime::from_timestamp(1, 0).unwrap();
+        let entry = |seconds, latitude, longitude, altitude| {
+            NavigationHistoryEntry::new(
+                start + TimeDelta::seconds(seconds),
+                latitude,
+                longitude,
+                altitude,
+                SolutionType::Sps3D,
+            )
+        };
+
+        nav_history.add_entry(entry(0, f64::NAN, 0.0, Some(10.0)));
+        nav_history.add_entry(entry(1, 0.0, f64::INFINITY, Some(10.0)));
+        nav_history.add_entry(entry(2, 0.0, 0.0, Some(f64::NAN)));
+        nav_history.add_entry(entry(3, 90.1, 0.0, Some(10.0)));
+        nav_history.add_entry(entry(4, 0.0, 180.1, Some(10.0)));
+        nav_history.add_entry(entry(5, 1.0, 2.0, Some(3.0)));
+        nav_history.add_entry(entry(6, -90.0, -180.0, None));
+
+        let recent = nav_history.recent(Duration::from_secs(10));
+        assert_eq!(recent.len(), 2);
+        assert_eq!(
+            (
+                recent[0].elapsed(),
+                recent[0].latitude(),
+                recent[0].longitude()
+            ),
+            (0.0, 1.0, 2.0)
+        );
+        assert_eq!(
+            (
+                recent[1].elapsed(),
+                recent[1].latitude(),
+                recent[1].longitude(),
+                recent[1].altitude()
+            ),
+            (1.0, -90.0, -180.0, None)
         );
     }
 }

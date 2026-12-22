@@ -248,14 +248,12 @@ impl PositionPlotData {
     fn from_history(history: &[NavigationHistoryEntry]) -> Self {
         let max_time = history
             .iter()
-            .map(|sample| sample.elapsed.abs())
-            .filter(|elapsed| elapsed.is_finite())
+            .map(|sample| sample.elapsed().abs())
             .fold(0.0, f64::max);
         let max_altitude = history
             .iter()
-            .filter_map(|sample| sample.altitude)
+            .filter_map(|sample| sample.altitude())
             .map(f64::abs)
-            .filter(|altitude| altitude.is_finite())
             .fold(0.0, f64::max);
 
         let time_unit = TimeUnit::from_max_seconds(max_time);
@@ -265,15 +263,15 @@ impl PositionPlotData {
 
         Self {
             latitude: SeriesData::from_samples(history, |sample| {
-                Some((sample.elapsed * time_scale, sample.latitude))
+                Some((sample.elapsed() * time_scale, sample.latitude()))
             }),
             longitude: SeriesData::from_samples(history, |sample| {
-                Some((sample.elapsed * time_scale, sample.longitude))
+                Some((sample.elapsed() * time_scale, sample.longitude()))
             }),
             altitude: SeriesData::from_samples(history, |sample| {
                 sample
-                    .altitude
-                    .map(|altitude| (sample.elapsed * time_scale, altitude * altitude_scale))
+                    .altitude()
+                    .map(|altitude| (sample.elapsed() * time_scale, altitude * altitude_scale))
             }),
             time_unit,
             altitude_unit,
@@ -412,15 +410,14 @@ mod tests {
         altitude: Option<f64>,
         solution_type: SolutionType,
     ) -> NavigationHistoryEntry {
-        let mut entry = NavigationHistoryEntry::new(
+        NavigationHistoryEntry::new(
             DateTime::from_timestamp(0, 0).unwrap(),
             latitude,
             longitude,
             altitude,
             solution_type,
-        );
-        entry.elapsed = elapsed;
-        entry
+        )
+        .with_elapsed(elapsed)
     }
 
     fn samples(data: &[(f64, f64)], solution_type: SolutionType) -> Vec<NavigationHistoryEntry> {
@@ -440,7 +437,9 @@ mod tests {
     fn series_data(data: &[(f64, f64)]) -> SeriesData {
         let samples = samples(data, SolutionType::Sps3D);
 
-        SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)))
+        SeriesData::from_samples(&samples, |sample| {
+            Some((sample.elapsed(), sample.latitude()))
+        })
     }
 
     fn series(data: &SeriesData) -> Series<'_> {
@@ -655,8 +654,9 @@ mod tests {
             sample(0.0, 0.0, 0.0, Some(0.0), SolutionType::Invalid),
             sample(1.0, 1.0, 0.0, Some(1.0), SolutionType::Sps3D),
         ];
-        let data =
-            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
+        let data = SeriesData::from_samples(&samples, |sample| {
+            Some((sample.elapsed(), sample.latitude()))
+        });
         let datasets = series(&data).datasets();
 
         assert_eq!(

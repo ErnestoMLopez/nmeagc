@@ -35,8 +35,8 @@ struct SeriesRun<'a> {
 
 impl SeriesData {
     /// Maps navigation history samples into data points for a [`Series`], splitting runs on
-    /// solution-status changes, time gaps larger than the nominal sample spacing, and missing or
-    /// non-finite values.
+    /// solution-status changes, time gaps larger than the nominal sample spacing, and missing
+    /// values.
     ///
     /// This allows to construct various plots based on different information from the same
     /// navigation history.
@@ -44,28 +44,25 @@ impl SeriesData {
         samples: &[NavigationHistoryEntry],
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        // Sanity check wrapper to the samples mapper to data points to break the plots at anomalies
-        let point = |sample| mapper(sample).filter(|&(x, y)| x.is_finite() && y.is_finite());
-
         // Only samples that are actually drawn define the nominal spacing. Samples that produce no
-        // point, such as missing or non-finite values, must not shrink the gap threshold. Spacing
-        // is measured in elapsed time so that it is independent of the mapped plot coordinates.
+        // point, such as a missing altitude, must not shrink the gap threshold. Spacing is measured
+        // in elapsed time so that it is independent of the mapped plot coordinates.
         let mut previous_elapsed: Option<f64> = None;
         let mut min_interval: Option<f64> = None;
 
         for sample in samples {
-            if point(sample).is_none() {
+            if mapper(sample).is_none() {
                 continue;
             }
 
             if let Some(previous_elapsed) = previous_elapsed {
-                let interval = sample.elapsed - previous_elapsed;
-                if interval.is_finite() && interval > 0.0 {
+                let interval = sample.elapsed() - previous_elapsed;
+                if interval > 0.0 {
                     min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
                 }
             }
 
-            previous_elapsed = Some(sample.elapsed);
+            previous_elapsed = Some(sample.elapsed());
         }
         let max_gap = min_interval.map(|interval| interval * GAP_FACTOR);
 
@@ -80,7 +77,7 @@ impl SeriesData {
         // definitive data for it, saving the ranges of each run so the consumer of the data can
         // proccess them separately but accessing to the same contiguous dataset
         for sample in samples {
-            let Some((x, y)) = point(sample) else {
+            let Some((x, y)) = mapper(sample) else {
                 if let Some(status) = run_status.take() {
                     runs.push(RunSpan {
                         status,
@@ -92,10 +89,10 @@ impl SeriesData {
                 continue;
             };
 
-            let status = SolutionStatus::from(sample.solution_type);
+            let status = SolutionStatus::from(sample.solution_type());
             let gap_exceeded = max_gap
                 .zip(previous_elapsed)
-                .is_some_and(|(max_gap, previous)| sample.elapsed - previous > max_gap);
+                .is_some_and(|(max_gap, previous)| sample.elapsed() - previous > max_gap);
             let starts_new_run =
                 run_status != Some(status) || previous_elapsed.is_none() || gap_exceeded;
 
@@ -112,8 +109,8 @@ impl SeriesData {
             }
 
             points.push((x, y));
-            elapsed.push(sample.elapsed);
-            previous_elapsed = Some(sample.elapsed);
+            elapsed.push(sample.elapsed());
+            previous_elapsed = Some(sample.elapsed());
         }
 
         if let Some(status) = run_status {
@@ -159,11 +156,7 @@ impl SeriesData {
 
     /// Returns the oldest and newest elapsed times among the kept points.
     fn elapsed_range(&self) -> Option<(f64, f64)> {
-        let mut elapsed = self
-            .elapsed
-            .iter()
-            .copied()
-            .filter(|elapsed| elapsed.is_finite());
+        let mut elapsed = self.elapsed.iter().copied();
         let first = elapsed.next()?;
 
         Some(elapsed.fold((first, first), |(oldest, newest), elapsed| {
@@ -381,15 +374,14 @@ mod tests {
         altitude: Option<f64>,
         solution_type: SolutionType,
     ) -> NavigationHistoryEntry {
-        let mut entry = NavigationHistoryEntry::new(
+        NavigationHistoryEntry::new(
             DateTime::from_timestamp(0, 0).unwrap(),
             latitude,
             longitude,
             altitude,
             solution_type,
-        );
-        entry.elapsed = elapsed;
-        entry
+        )
+        .with_elapsed(elapsed)
     }
 
     fn data_with_statuses(statuses: &[SolutionType]) -> SeriesData {
@@ -402,7 +394,9 @@ mod tests {
             })
             .collect();
 
-        SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)))
+        SeriesData::from_samples(&samples, |sample| {
+            Some((sample.elapsed(), sample.latitude()))
+        })
     }
 
     #[test]
@@ -432,7 +426,9 @@ mod tests {
             sample(3.0, 3.0, 0.0, Some(30.0), SolutionType::Sps3D),
         ];
         let data = SeriesData::from_samples(&samples, |sample| {
-            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed(), altitude))
         });
         let runs: Vec<_> = data.runs().collect();
 
@@ -449,8 +445,9 @@ mod tests {
             sample(5.0, 3.0, 0.0, Some(3.0), SolutionType::Sps3D),
             sample(6.0, 4.0, 0.0, Some(4.0), SolutionType::Sps3D),
         ];
-        let data =
-            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
+        let data = SeriesData::from_samples(&samples, |sample| {
+            Some((sample.elapsed(), sample.latitude()))
+        });
 
         assert_eq!(data.runs().count(), 2);
     }
@@ -475,7 +472,9 @@ mod tests {
             sample(2.0, 3.0, 0.0, Some(30.0), SolutionType::Sps3D),
         ];
         let data = SeriesData::from_samples(&samples, |sample| {
-            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed(), altitude))
         });
 
         assert_eq!(data.points(), &[(0.0, 10.0), (2.0, 30.0)]);
@@ -492,7 +491,9 @@ mod tests {
             sample(3.0, 5.0, 0.0, Some(13.0), SolutionType::Sps3D),
         ];
         let data = SeriesData::from_samples(&samples, |sample| {
-            sample.altitude.map(|altitude| (sample.elapsed, altitude))
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed(), altitude))
         });
 
         // The missing sample at 0.1 s forces a single break. The remaining one-second spacing
@@ -509,27 +510,12 @@ mod tests {
             sample(5.0, 0.0, 0.0, Some(0.0), SolutionType::Sps3D),
             sample(6.0, 5.0, 0.0, Some(0.0), SolutionType::Sps3D),
         ];
-        let data =
-            SeriesData::from_samples(&samples, |sample| Some((sample.latitude, sample.longitude)));
+        let data = SeriesData::from_samples(&samples, |sample| {
+            Some((sample.latitude(), sample.longitude()))
+        });
 
         // The mapped coordinate revisits the same values, so its spacing alone would hide the time
         // gap between 1 s and 5 s.
-        assert_eq!(data.runs().count(), 2);
-    }
-
-    #[test]
-    fn non_finite_values_are_filtered_and_break_the_run() {
-        let samples = [
-            sample(0.0, f64::NAN, 0.0, None, SolutionType::Sps3D),
-            sample(1.0, 53.0, 0.0, None, SolutionType::Sps3D),
-            sample(f64::INFINITY, 53.1, 0.0, None, SolutionType::Sps3D),
-            sample(2.0, f64::NEG_INFINITY, 0.0, None, SolutionType::Sps3D),
-            sample(3.0, 54.0, 0.0, None, SolutionType::Sps3D),
-        ];
-        let data =
-            SeriesData::from_samples(&samples, |sample| Some((sample.elapsed, sample.latitude)));
-
-        assert_eq!(data.points(), &[(1.0, 53.0), (3.0, 54.0)]);
         assert_eq!(data.runs().count(), 2);
     }
 

@@ -7,7 +7,7 @@ use ratatui::style::Color;
 use ratatui::symbols::Marker;
 use strum::EnumIter;
 
-use crate::gnss::{NavigationHistoryEntry, SolutionType};
+use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator, SolutionType};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
@@ -40,8 +40,19 @@ impl SeriesData {
     ///
     /// This allows to construct various plots based on different information from the same
     /// navigation history.
+    #[cfg(test)]
     pub fn from_samples(
         samples: &[NavigationHistoryEntry],
+        mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
+    ) -> Self {
+        Self::from_samples_iter(samples.iter(), mapper)
+    }
+
+    /// Maps an iterator over navigation history entries into data points for a [`Series`].
+    ///
+    /// The iterator is cloned for the first pass, so it must be cheap to clone.
+    pub fn from_samples_iter<'a>(
+        samples: impl NavigationHistoryIterator<'a>,
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
         // Only samples that are actually drawn define the nominal spacing. Samples that produce no
@@ -50,7 +61,7 @@ impl SeriesData {
         let mut previous_elapsed: Option<f64> = None;
         let mut min_interval: Option<f64> = None;
 
-        for sample in samples {
+        for sample in samples.clone() {
             if mapper(sample).is_none() {
                 continue;
             }
@@ -397,6 +408,21 @@ mod tests {
         SeriesData::from_samples(&samples, |sample| {
             Some((sample.elapsed(), sample.latitude()))
         })
+    }
+
+    #[test]
+    fn iterator_construction_matches_slice_construction() {
+        let samples = [
+            sample(0.0, 1.0, 0.0, Some(10.0), SolutionType::Sps3D),
+            sample(1.0, 2.0, 0.0, Some(20.0), SolutionType::RtkFixed),
+        ];
+        let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
+        let by_slice = SeriesData::from_samples(&samples, mapper);
+        let by_iter = SeriesData::from_samples_iter(samples.iter(), mapper);
+
+        assert_eq!(by_slice.points(), by_iter.points());
+        assert_eq!(by_slice.elapsed, by_iter.elapsed);
+        assert_eq!(by_slice.runs().count(), by_iter.runs().count());
     }
 
     #[test]

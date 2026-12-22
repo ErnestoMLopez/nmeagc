@@ -10,7 +10,7 @@ use ratatui::widgets::{
 };
 
 use crate::frames::{Ellipsoid, Lla, LocalFrame};
-use crate::gnss::NavigationHistoryEntry;
+use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator};
 use crate::widgets::plots::{LengthUnit, SeriesData, SolutionStatus, format_span};
 
 pub struct ScatterPlot<'a> {
@@ -23,8 +23,13 @@ pub struct ScatterPlot<'a> {
 impl<'a> ScatterPlot<'a> {
     /// Creates a scatter plot from navigation history entries.
     pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+        Self::from_history_iter(history.iter())
+    }
+
+    /// Creates a scatter plot from an iterator over navigation history entries.
+    pub fn from_history_iter<'b>(history: impl NavigationHistoryIterator<'b>) -> Self {
         Self {
-            data: ScatterPlotData::from_history(history),
+            data: ScatterPlotData::from_history_iter(history),
             colormap: Colormap::default(),
             block: None,
             style: Style::default(),
@@ -200,11 +205,17 @@ struct ScatterPlotData {
 }
 
 impl ScatterPlotData {
+    #[cfg(test)]
+    fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+        Self::from_history_iter(history.iter())
+    }
+
     /// Builds plot data anchored at the first history entry, selecting the display unit from
     /// the largest horizontal extent in the history.
-    fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+    fn from_history_iter<'a>(history: impl NavigationHistoryIterator<'a>) -> Self {
         let origin = history
-            .first()
+            .clone()
+            .next()
             .map(|entry| {
                 Lla::new(
                     entry.latitude(),
@@ -216,7 +227,7 @@ impl ScatterPlotData {
 
         let local_frame = LocalFrame::new(origin, Ellipsoid::WGS84);
 
-        let mut data = SeriesData::from_samples(history, |entry| {
+        let mut data = SeriesData::from_samples_iter(history, |entry| {
             let lla = Lla::new(
                 entry.latitude(),
                 entry.longitude(),
@@ -516,6 +527,22 @@ mod tests {
         assert!(first.0.abs() < 1e-6);
         assert!(first.1.abs() < 1e-6);
         assert!(data.east_north.points()[1].1 > 0.0);
+    }
+
+    #[test]
+    fn iterator_construction_matches_slice_construction() {
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
+            sample(1.0, 53.001, -150.0, Some(20.0), SolutionType::RtkFixed),
+        ];
+        let by_slice = ScatterPlot::from_history(&samples);
+        let by_iter = ScatterPlot::from_history_iter(samples.iter());
+
+        assert_eq!(
+            by_slice.data.east_north.points(),
+            by_iter.data.east_north.points()
+        );
+        assert_eq!(by_slice.data.length_unit, by_iter.data.length_unit);
     }
 
     #[test]

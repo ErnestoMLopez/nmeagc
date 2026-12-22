@@ -9,7 +9,7 @@ use ratatui::widgets::{
 use strum::IntoEnumIterator;
 
 use super::{LengthUnit, SeriesData, SolutionStatus, TimeUnit, format_span};
-use crate::gnss::NavigationHistoryEntry;
+use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator};
 
 pub struct PositionPlot<'a> {
     data: PositionPlotData,
@@ -20,8 +20,13 @@ pub struct PositionPlot<'a> {
 impl<'a> PositionPlot<'a> {
     /// Creates a position plot from navigation history entries.
     pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+        Self::from_history_iter(history.iter())
+    }
+
+    /// Creates a position plot from an iterator over navigation history entries.
+    pub fn from_history_iter<'b>(history: impl NavigationHistoryIterator<'b>) -> Self {
         Self {
-            data: PositionPlotData::from_history(history),
+            data: PositionPlotData::from_history_iter(history),
             block: None,
             style: Style::default(),
         }
@@ -245,13 +250,19 @@ struct PositionPlotData {
 impl PositionPlotData {
     /// Builds plot data whose time axis is in seconds and whose altitude is in meters, selecting
     /// the display units from the largest value in each dataset.
+    #[cfg(test)]
     fn from_history(history: &[NavigationHistoryEntry]) -> Self {
+        Self::from_history_iter(history.iter())
+    }
+
+    /// Builds plot data from a navigation history iterator.
+    fn from_history_iter<'a>(history: impl NavigationHistoryIterator<'a>) -> Self {
         let max_time = history
-            .iter()
+            .clone()
             .map(|sample| sample.elapsed().abs())
             .fold(0.0, f64::max);
         let max_altitude = history
-            .iter()
+            .clone()
             .filter_map(|sample| sample.altitude())
             .map(f64::abs)
             .fold(0.0, f64::max);
@@ -262,13 +273,13 @@ impl PositionPlotData {
         let altitude_scale = altitude_unit.scale();
 
         Self {
-            latitude: SeriesData::from_samples(history, |sample| {
+            latitude: SeriesData::from_samples_iter(history.clone(), |sample| {
                 Some((sample.elapsed() * time_scale, sample.latitude()))
             }),
-            longitude: SeriesData::from_samples(history, |sample| {
+            longitude: SeriesData::from_samples_iter(history.clone(), |sample| {
                 Some((sample.elapsed() * time_scale, sample.longitude()))
             }),
-            altitude: SeriesData::from_samples(history, |sample| {
+            altitude: SeriesData::from_samples_iter(history.clone(), |sample| {
                 sample
                     .altitude()
                     .map(|altitude| (sample.elapsed() * time_scale, altitude * altitude_scale))
@@ -667,6 +678,31 @@ mod tests {
             Styled::style(&datasets[1]).fg,
             Some(Color::from(SolutionStatus::Sps))
         );
+    }
+
+    #[test]
+    fn iterator_construction_matches_slice_construction() {
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
+            sample(1.0, 53.1, -150.1, Some(20.0), SolutionType::RtkFixed),
+        ];
+        let by_slice = PositionPlot::from_history(&samples);
+        let by_iter = PositionPlot::from_history_iter(samples.iter());
+
+        assert_eq!(
+            by_slice.data.latitude.points(),
+            by_iter.data.latitude.points()
+        );
+        assert_eq!(
+            by_slice.data.longitude.points(),
+            by_iter.data.longitude.points()
+        );
+        assert_eq!(
+            by_slice.data.altitude.points(),
+            by_iter.data.altitude.points()
+        );
+        assert_eq!(by_slice.data.time_unit, by_iter.data.time_unit);
+        assert_eq!(by_slice.data.altitude_unit, by_iter.data.altitude_unit);
     }
 
     #[test]

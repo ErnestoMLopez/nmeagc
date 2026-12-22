@@ -140,11 +140,11 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .style(THEME.content)
         .with_hover(app.mouse_position);
     let history = app.nav_history.recent(POSITION_PLOT_SPAN);
-    let scatter_plot = ScatterPlot::from_history(&history)
+    let scatter_plot = ScatterPlot::from_history_iter(history.clone())
         .block(Block::bordered().title("Scatter plot").style(THEME.borders))
         .colormap(Colormap::Viridis)
         .style(THEME.content);
-    let position_plots = PositionPlot::from_history(&history)
+    let position_plots = PositionPlot::from_history_iter(history)
         .block(
             Block::bordered()
                 .title("Position plot")

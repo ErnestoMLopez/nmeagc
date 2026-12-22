@@ -393,25 +393,10 @@ impl<const N: usize> NavigationHistory<N> {
         self.entries.back().map(|entry| entry.elapsed)
     }
 
-    /// Returns the entries needed to cover the given time span at the configured minimum interval,
-    /// including one entry at or before the start of the span.
-    pub fn recent(&self, span: Duration) -> Vec<NavigationHistoryEntry> {
-        let length = self.span_samples(span);
-        let start = self.entries.len().saturating_sub(length);
-
-        self.entries
-            .range(start..self.entries.len())
-            .cloned()
-            .collect()
-    }
-
-    /// Returns how many history samples are needed to cover the given time span at the configured
-    /// minimum interval, including one sample at or before the start of the span.
-    fn span_samples(&self, span: Duration) -> usize {
-        let interval = self.min_interval.to_std().unwrap_or_default();
-        let count = (span.as_secs_f64() / interval.as_secs_f64()).ceil() as usize;
-
-        count.saturating_add(1)
+    /// Returns an iterator over the entries in the most recent time span, including one entry at
+    /// or before the start of the span.
+    pub fn recent(&self, span: Duration) -> impl NavigationHistoryIterator<'_> {
+        self.window(span, self.latest_elapsed().unwrap_or_default())
     }
 
     /// Returns the entries in the time span ending at `end`, including one entry at or before the
@@ -650,27 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn span_samples_uses_the_minimum_interval() {
-        let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
-
-        assert_eq!(nav_history.span_samples(Duration::from_secs(100)), 101);
-    }
-
-    #[test]
-    fn span_samples_rounds_up() {
-        let nav_history = NavigationHistory::<3>::new(Duration::from_millis(400));
-
-        assert_eq!(nav_history.span_samples(Duration::from_secs(1)), 4);
-    }
-
-    #[test]
-    fn span_samples_always_includes_a_sample() {
-        let nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
-
-        assert_eq!(nav_history.span_samples(Duration::ZERO), 1);
-    }
-
-    #[test]
     fn navigation_history_collects_the_oldest_recent_samples() {
         let mut nav_history = NavigationHistory::<3>::new(Duration::from_secs(1));
         let start = DateTime::from_timestamp(1, 0).unwrap();
@@ -697,7 +661,7 @@ mod tests {
             SolutionType::Sps3D,
         ));
 
-        let recent = nav_history.recent(Duration::from_secs(1));
+        let recent: Vec<_> = nav_history.recent(Duration::from_secs(1)).collect();
 
         assert_eq!(recent.len(), 2);
         assert_eq!((recent[0].elapsed(), recent[0].latitude()), (1.0, 35.0));
@@ -731,7 +695,7 @@ mod tests {
             SolutionType::RtkFixed,
         ));
 
-        let recent = nav_history.recent(Duration::from_secs(2));
+        let recent: Vec<_> = nav_history.recent(Duration::from_secs(2)).collect();
 
         assert_eq!(recent.len(), 3);
         assert_eq!(
@@ -782,7 +746,7 @@ mod tests {
         nav_history.add_entry(entry(5, 1.0, 2.0, Some(3.0)));
         nav_history.add_entry(entry(6, -90.0, -180.0, None));
 
-        let recent = nav_history.recent(Duration::from_secs(10));
+        let recent: Vec<_> = nav_history.recent(Duration::from_secs(10)).collect();
         assert_eq!(recent.len(), 2);
         assert_eq!(
             (

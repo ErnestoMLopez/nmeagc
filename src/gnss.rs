@@ -1,3 +1,4 @@
+use std::iter::FusedIterator;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
@@ -346,6 +347,109 @@ pub struct NavigationHistory<const N: usize> {
     min_interval: TimeDelta,
 }
 
+impl<const N: usize> NavigationHistory<N> {
+    /// Constructs a new instance of [`NavigationHistory`] with the given minimum interval between
+    /// entries.
+    pub fn new(min_interval: Duration) -> Self {
+        Self {
+            entries: FixedCircularBuffer::<NavigationHistoryEntry, N>::boxed(),
+            min_interval: TimeDelta::from_std(min_interval).unwrap_or(TimeDelta::seconds(1)),
+        }
+    }
+
+    /// Adds a new navigation solution to the history if it is at least the configured minimum
+    /// interval after the last recorded entry.
+    ///
+    /// Entries with non-finite values or out-of-range coordinates are discarded.
+    pub fn add_entry(&mut self, mut entry: NavigationHistoryEntry) {
+        if !entry.is_valid() {
+            return;
+        }
+
+        let delta = self
+            .entries
+            .back()
+            .map(|last| entry.time.signed_duration_since(last.time));
+
+        if delta.is_some_and(|delta| delta < self.min_interval) {
+            return;
+        }
+
+        let elapsed = self.entries.back().map_or(0.0, |last| last.elapsed)
+            + delta.map_or(0.0, |delta| delta.num_milliseconds() as f64 / 1_000.0);
+
+        entry.elapsed = elapsed;
+
+        self.entries.push_back(entry);
+    }
+
+    /// Returns the elapsed time of the oldest recorded entry.
+    pub fn oldest_elapsed(&self) -> Option<f64> {
+        self.entries.front().map(|entry| entry.elapsed)
+    }
+
+    /// Returns the elapsed time of the newest recorded entry.
+    pub fn latest_elapsed(&self) -> Option<f64> {
+        self.entries.back().map(|entry| entry.elapsed)
+    }
+
+    /// Returns the entries needed to cover the given time span at the configured minimum interval,
+    /// including one entry at or before the start of the span.
+    pub fn recent(&self, span: Duration) -> Vec<NavigationHistoryEntry> {
+        let length = self.span_samples(span);
+        let start = self.entries.len().saturating_sub(length);
+
+        self.entries
+            .range(start..self.entries.len())
+            .cloned()
+            .collect()
+    }
+
+    /// Returns how many history samples are needed to cover the given time span at the configured
+    /// minimum interval, including one sample at or before the start of the span.
+    fn span_samples(&self, span: Duration) -> usize {
+        let interval = self.min_interval.to_std().unwrap_or_default();
+        let count = (span.as_secs_f64() / interval.as_secs_f64()).ceil() as usize;
+
+        count.saturating_add(1)
+    }
+
+    /// Returns the entries in the time span ending at `end`, including one entry at or before the
+    /// start of the span. `end` is clamped to the latest recorded entry.
+    pub fn window(&self, span: Duration, end: f64) -> impl NavigationHistoryIterator<'_> {
+        let empty = || self.entries.range(0..0);
+
+        let (Some(oldest), Some(latest)) = (self.oldest_elapsed(), self.latest_elapsed()) else {
+            return empty();
+        };
+
+        let end = end.min(latest);
+        if end < oldest {
+            return empty();
+        }
+
+        let start = end - span.as_secs_f64();
+        let start_index = self
+            .partition_point(|entry| entry.elapsed <= start)
+            .saturating_sub(1);
+        let end_index = self.partition_point(|entry| entry.elapsed <= end);
+
+        self.entries.range(start_index..end_index)
+    }
+
+    /// Returns the index of the first entry for which `predicate` becomes false, assuming entries
+    /// are ordered so the predicate is true on a prefix of the history.
+    fn partition_point(&self, mut predicate: impl FnMut(&NavigationHistoryEntry) -> bool) -> usize {
+        let (front, back) = self.entries.as_slices();
+        let index = front.partition_point(&mut predicate);
+        if index < front.len() {
+            index
+        } else {
+            front.len() + back.partition_point(predicate)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NavigationHistoryEntry {
     /// UTC date and time of the navigation solution.
@@ -422,70 +526,29 @@ impl NavigationHistoryEntry {
 
     /// Returns whether the entry contains valid coordinates and altitude.
     fn is_valid(&self) -> bool {
-        self.latitude.is_finite()
-            && (-90.0..=90.0).contains(&self.latitude)
-            && self.longitude.is_finite()
+        (-90.0..=90.0).contains(&self.latitude)
             && (-180.0..=180.0).contains(&self.longitude)
             && self.altitude.is_none_or(f64::is_finite)
     }
 }
 
-impl<const N: usize> NavigationHistory<N> {
-    /// Constructs a new instance of [`NavigationHistory`] with the given minimum interval between
-    /// entries.
-    pub fn new(min_interval: Duration) -> Self {
-        Self {
-            entries: FixedCircularBuffer::<NavigationHistoryEntry, N>::boxed(),
-            min_interval: TimeDelta::from_std(min_interval).unwrap_or(TimeDelta::seconds(1)),
-        }
-    }
+/// A trait for iterations over slices of [`NavigationHistoryEntry`]
+pub trait NavigationHistoryIterator<'a>:
+    Iterator<Item = &'a NavigationHistoryEntry>
+    + DoubleEndedIterator
+    + ExactSizeIterator
+    + FusedIterator
+    + Clone
+{
+}
 
-    /// Adds a new navigation solution to the history if it is at least the configured minimum
-    /// interval after the last recorded entry.
-    ///
-    /// Entries with non-finite values or out-of-range coordinates are discarded.
-    pub fn add_entry(&mut self, mut entry: NavigationHistoryEntry) {
-        if !entry.is_valid() {
-            return;
-        }
-
-        let delta = self
-            .entries
-            .back()
-            .map(|last| entry.time.signed_duration_since(last.time));
-
-        if delta.is_some_and(|delta| delta < self.min_interval) {
-            return;
-        }
-
-        let elapsed = self.entries.back().map_or(0.0, |last| last.elapsed)
-            + delta.map_or(0.0, |delta| delta.num_milliseconds() as f64 / 1_000.0);
-
-        entry.elapsed = elapsed;
-
-        self.entries.push_back(entry);
-    }
-
-    /// Returns the entries needed to cover the given time span at the configured minimum interval,
-    /// including one entry at or before the start of the span.
-    pub fn recent(&self, span: Duration) -> Vec<NavigationHistoryEntry> {
-        let length = self.span_samples(span);
-        let start = self.entries.len().saturating_sub(length);
-
-        self.entries
-            .range(start..self.entries.len())
-            .cloned()
-            .collect()
-    }
-
-    /// Returns how many history samples are needed to cover the given time span at the configured
-    /// minimum interval, including one sample at or before the start of the span.
-    fn span_samples(&self, span: Duration) -> usize {
-        let interval = self.min_interval.to_std().unwrap_or_default();
-        let count = (span.as_secs_f64() / interval.as_secs_f64()).ceil() as usize;
-
-        count.saturating_add(1)
-    }
+impl<'a, I> NavigationHistoryIterator<'a> for I where
+    I: Iterator<Item = &'a NavigationHistoryEntry>
+        + DoubleEndedIterator
+        + ExactSizeIterator
+        + FusedIterator
+        + Clone
+{
 }
 
 #[cfg(test)]
@@ -738,5 +801,39 @@ mod tests {
             ),
             (1.0, -90.0, -180.0, None)
         );
+    }
+
+    #[test]
+    fn navigation_history_window_selects_the_requested_span() {
+        let start = DateTime::from_timestamp(1, 0).unwrap();
+        let mut nav_history = NavigationHistory::<8>::new(Duration::from_secs(1));
+
+        for second in 0..4 {
+            nav_history.add_entry(NavigationHistoryEntry::new(
+                start + TimeDelta::seconds(second),
+                34.0 + second as f64,
+                -150.0,
+                Some(10.0),
+                SolutionType::Sps3D,
+            ));
+        }
+
+        let elapsed = |span, end| -> Vec<f64> {
+            nav_history
+                .window(span, end)
+                .map(|entry| entry.elapsed())
+                .collect()
+        };
+
+        assert_eq!(elapsed(Duration::from_secs(1), 2.5), [1.0, 2.0]);
+        assert_eq!(elapsed(Duration::from_secs(1), 100.0), [2.0, 3.0]);
+        assert_eq!(elapsed(Duration::from_secs(2), 2.0), [0.0, 1.0, 2.0]);
+        assert_eq!(elapsed(Duration::from_secs(1), f64::NAN), [2.0, 3.0]);
+        assert_eq!(elapsed(Duration::from_secs(1), f64::INFINITY), [2.0, 3.0]);
+        assert_eq!(elapsed(Duration::from_secs(1), f64::NEG_INFINITY), []);
+        assert_eq!(elapsed(Duration::from_secs(1), -0.1), []);
+
+        let empty = NavigationHistory::<3>::new(Duration::from_secs(1));
+        assert_eq!(empty.window(Duration::from_secs(1), 0.0).count(), 0);
     }
 }

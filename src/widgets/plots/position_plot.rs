@@ -15,7 +15,6 @@ use super::{
 };
 use crate::gnss::history::{
     NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter, decimate_history,
-    min_interval,
 };
 
 /// Default visible time span for the position plots.
@@ -290,14 +289,7 @@ impl PositionPlotData {
         let time_scale = time_unit.scale();
         let altitude_scale = altitude_unit.scale();
 
-        let decimated = decimate_history(history.clone(), MAX_SERIES_SAMPLES);
-        let stride = decimated.stride();
-
-        let time_interval = min_interval(history.clone(), |_| true);
-        let altitude_interval = min_interval(history, |sample| sample.altitude().is_some());
-        let latitude_gap = SeriesData::max_gap(time_interval, stride);
-        let longitude_gap = SeriesData::max_gap(time_interval, stride);
-        let altitude_gap = SeriesData::max_gap(altitude_interval, stride);
+        let decimated = decimate_history(history, MAX_SERIES_SAMPLES);
 
         let latitude_mapper = |sample: &NavigationHistoryEntry| {
             Some((sample.elapsed() * time_scale, sample.latitude()))
@@ -311,18 +303,9 @@ impl PositionPlotData {
                 .map(|altitude| (sample.elapsed() * time_scale, altitude * altitude_scale))
         };
 
-        let latitude = SeriesData::from_samples_iter_with_gap(
-            decimated.clone(),
-            latitude_mapper,
-            latitude_gap,
-        );
-        let longitude = SeriesData::from_samples_iter_with_gap(
-            decimated.clone(),
-            longitude_mapper,
-            longitude_gap,
-        );
-        let altitude =
-            SeriesData::from_samples_iter_with_gap(decimated, altitude_mapper, altitude_gap);
+        let latitude = SeriesData::from_samples_iter(decimated.clone(), latitude_mapper);
+        let longitude = SeriesData::from_samples_iter(decimated.clone(), longitude_mapper);
+        let altitude = SeriesData::from_samples_iter(decimated, altitude_mapper);
 
         let mut data = Self {
             latitude,

@@ -8,7 +8,7 @@ use ratatui::symbols::Marker;
 use strum::EnumIter;
 
 use crate::gnss::SolutionType;
-use crate::gnss::history::{NavigationHistoryEntry, min_interval};
+use crate::gnss::history::{NavigationHistoryEntry, NavigationHistorySamples, min_interval};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
@@ -49,16 +49,21 @@ impl SeriesData {
         samples: &[NavigationHistoryEntry],
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        Self::from_samples_iter(samples.iter(), mapper)
+        use crate::gnss::NavigationHistoryIter;
+
+        Self::from_samples_iter(NavigationHistoryIter::from(samples), mapper)
     }
 
     /// Maps an iterator over navigation history entries into data points for a [`Series`].
+    ///
+    /// The gap threshold is derived from the raw samples and the iterator's decimation stride so
+    /// that decimation does not introduce false gaps.
     pub fn from_samples_iter<'a>(
-        samples: impl Iterator<Item = &'a NavigationHistoryEntry> + Clone,
+        samples: impl NavigationHistorySamples<'a>,
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        let nominal_interval = min_interval(samples.clone(), |sample| mapper(sample).is_some());
-        let max_gap = Self::max_gap(nominal_interval, 1);
+        let nominal_interval = min_interval(samples.raw(), |sample| mapper(sample).is_some());
+        let max_gap = Self::max_gap(nominal_interval, samples.stride());
         Self::from_samples_iter_with_gap(samples, mapper, max_gap)
     }
 
@@ -432,7 +437,10 @@ mod tests {
         ];
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
         let by_slice = SeriesData::from_samples(&samples, mapper);
-        let by_iter = SeriesData::from_samples_iter(samples.iter(), mapper);
+        let by_iter = SeriesData::from_samples_iter(
+            crate::gnss::history::NavigationHistoryIter::from(samples.as_slice()),
+            mapper,
+        );
 
         assert_eq!(by_slice.points(), by_iter.points());
         assert_eq!(by_slice.elapsed, by_iter.elapsed);
@@ -448,10 +456,8 @@ mod tests {
             })
             .collect();
         let decimated = decimate_history(samples.iter(), 100);
-        let stride = decimated.stride();
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
-        let max_gap = SeriesData::max_gap(min_interval(samples.iter(), |_| true), stride);
-        let data = SeriesData::from_samples_iter_with_gap(decimated, mapper, max_gap);
+        let data = SeriesData::from_samples_iter(decimated, mapper);
 
         assert!(data.points().len() <= 100);
         assert_eq!(data.runs().count(), 1);
@@ -466,12 +472,30 @@ mod tests {
             })
             .collect();
         let decimated = decimate_history(samples.iter(), 100);
-        let stride = decimated.stride();
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
-        let max_gap = SeriesData::max_gap(min_interval(samples.iter(), |_| true), stride);
-        let data = SeriesData::from_samples_iter_with_gap(decimated, mapper, max_gap);
+        let data = SeriesData::from_samples_iter(decimated, mapper);
 
         assert_eq!(data.runs().count(), 2);
+    }
+
+    #[test]
+    fn decimated_series_respect_missing_values() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64;
+                let altitude = (index != 1500).then_some(index as f64);
+                sample(elapsed, elapsed, 0.0, altitude, SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = decimate_history(samples.iter(), 100);
+        let data = SeriesData::from_samples_iter(decimated, |sample| {
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed(), altitude))
+        });
+
+        assert!(data.points().len() <= 100);
+        assert_eq!(data.runs().count(), 1);
     }
 
     #[test]

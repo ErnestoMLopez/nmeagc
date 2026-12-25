@@ -186,6 +186,20 @@ impl NavigationHistoryEntry {
     }
 }
 
+/// A sequence of navigation history samples that may have been decimated.
+///
+/// Exposes the underlying raw samples and decimation stride so consumers can derive timing
+/// thresholds that account for decimation.
+pub trait NavigationHistorySamples<'a>:
+    Iterator<Item = &'a NavigationHistoryEntry> + ExactSizeIterator + FusedIterator + Clone
+{
+    /// Returns the number of raw samples represented by one retained sample.
+    fn stride(&self) -> usize;
+
+    /// Returns an iterator over the raw samples before any decimation.
+    fn raw(&self) -> NavigationHistoryIter<'a>;
+}
+
 /// Iterator over a sequence of [`NavigationHistoryEntry`] values.
 ///
 /// Wraps the concrete iterator produced by [`NavigationHistory`] and slice iterators so that
@@ -267,6 +281,16 @@ impl ExactSizeIterator for NavigationHistoryIter<'_> {}
 
 impl FusedIterator for NavigationHistoryIter<'_> {}
 
+impl<'a> NavigationHistorySamples<'a> for NavigationHistoryIter<'a> {
+    fn stride(&self) -> usize {
+        1
+    }
+
+    fn raw(&self) -> NavigationHistoryIter<'a> {
+        self.clone()
+    }
+}
+
 /// Computes the minimum positive elapsed-time spacing between accepted entries.
 ///
 /// Entries for which `include` returns `false` are skipped. Spacing is measured in elapsed time
@@ -311,6 +335,7 @@ pub fn decimate_history<'a>(
     let back = indices.len();
 
     DecimatedNavigationHistoryIter {
+        raw: samples.clone(),
         raw_front: samples.clone(),
         raw_back: samples,
         front_raw_index: 0,
@@ -348,6 +373,7 @@ fn decimation_stride(len: usize, max_samples: usize) -> usize {
 
 #[derive(Clone)]
 pub struct DecimatedNavigationHistoryIter<'a> {
+    raw: NavigationHistoryIter<'a>,
     raw_front: NavigationHistoryIter<'a>,
     raw_back: NavigationHistoryIter<'a>,
     front_raw_index: usize,
@@ -407,6 +433,16 @@ impl<'a> DoubleEndedIterator for DecimatedNavigationHistoryIter<'a> {
 impl ExactSizeIterator for DecimatedNavigationHistoryIter<'_> {}
 
 impl FusedIterator for DecimatedNavigationHistoryIter<'_> {}
+
+impl<'a> NavigationHistorySamples<'a> for DecimatedNavigationHistoryIter<'a> {
+    fn stride(&self) -> usize {
+        self.stride
+    }
+
+    fn raw(&self) -> NavigationHistoryIter<'a> {
+        self.raw.clone()
+    }
+}
 
 #[cfg(test)]
 mod tests {

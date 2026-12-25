@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use clap::{crate_name, crate_version};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, HorizontalAlignment, Layout, Margin, Offset, Rect};
@@ -18,9 +16,6 @@ use crate::widgets::plots::position_plot::PositionPlot;
 use crate::widgets::plots::scatter_plot::{Colormap, ScatterPlot};
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
-
-/// Placeholder visible time span for the position plots until the view state is owned by [`App`].
-const POSITION_PLOT_SPAN: Duration = Duration::from_secs(100);
 
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
@@ -139,12 +134,16 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
         .block(Block::bordered().title("Skyplot").style(THEME.borders))
         .style(THEME.content)
         .with_hover(app.mouse_position);
-    let history = app.nav_history.recent(POSITION_PLOT_SPAN);
-    let scatter_plot = ScatterPlot::from_history_iter(history.clone())
+    let position_state = &app.widgets.position_plot_state;
+    let scatter_state = &app.widgets.scatter_plot_state;
+    let position_end = position_state.end_elapsed(&app.nav_history);
+    let position_history = app.nav_history.window(position_state.span, position_end);
+    let scatter_history = app.nav_history.recent(ScatterPlot::SPAN);
+    let scatter_plot = ScatterPlot::from_history_iter(scatter_history, scatter_state)
         .block(Block::bordered().title("Scatter plot").style(THEME.borders))
         .colormap(Colormap::Viridis)
         .style(THEME.content);
-    let position_plots = PositionPlot::from_history_iter(history)
+    let position_plots = PositionPlot::from_history_iter(position_history, position_state)
         .block(
             Block::bordered()
                 .title("Position plot")

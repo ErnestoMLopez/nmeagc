@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect, Size};
 use ratatui::style::{Color, Style, Stylize};
@@ -8,8 +10,16 @@ use ratatui::widgets::{
 };
 use strum::IntoEnumIterator;
 
-use super::{LengthUnit, SeriesData, SolutionStatus, TimeUnit, format_span};
-use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator};
+use super::{
+    Anchor, LengthUnit, MAX_SERIES_SAMPLES, SeriesData, SolutionStatus, TimeUnit, format_span,
+};
+use crate::gnss::history::{
+    NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter, decimate_history,
+    min_interval,
+};
+
+/// Default visible time span for the position plots.
+const POSITION_PLOT_DEFAULT_SPAN: Duration = Duration::from_secs(100);
 
 pub struct PositionPlot<'a> {
     data: PositionPlotData,
@@ -20,13 +30,16 @@ pub struct PositionPlot<'a> {
 impl<'a> PositionPlot<'a> {
     /// Creates a position plot from navigation history entries.
     pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter())
+        Self::from_history_iter(history.iter(), &PositionPlotState::default())
     }
 
     /// Creates a position plot from an iterator over navigation history entries.
-    pub fn from_history_iter<'b>(history: impl NavigationHistoryIterator<'b>) -> Self {
+    pub fn from_history_iter<'b>(
+        history: impl Into<NavigationHistoryIter<'b>>,
+        state: &PositionPlotState,
+    ) -> Self {
         Self {
-            data: PositionPlotData::from_history_iter(history),
+            data: PositionPlotData::from_history_iter(history, state),
             block: None,
             style: Style::default(),
         }
@@ -203,7 +216,7 @@ impl<'a> Widget for PositionPlot<'a> {
         let layout = Layout::vertical([Constraint::Ratio(1, 3); 3]);
         let areas: [Rect; 3] = charts_area.layout(&layout);
 
-        let Some(x_bounds) = PlotBounds::x_bounds(&series, self.data.time_unit.scale()) else {
+        let Some(x_bounds) = self.data.x_bounds else {
             self.render_placeholder(charts_area, buf, "Waiting for position data...");
             return;
         };
@@ -245,6 +258,7 @@ struct PositionPlotData {
     altitude: SeriesData,
     time_unit: TimeUnit,
     altitude_unit: LengthUnit,
+    x_bounds: Option<[f64; 2]>,
 }
 
 impl PositionPlotData {
@@ -252,11 +266,15 @@ impl PositionPlotData {
     /// the display units from the largest value in each dataset.
     #[cfg(test)]
     fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter())
+        Self::from_history_iter(history.iter(), &PositionPlotState::default())
     }
 
-    /// Builds plot data from a navigation history iterator.
-    fn from_history_iter<'a>(history: impl NavigationHistoryIterator<'a>) -> Self {
+    /// Builds plot data from a navigation history iterator and view state.
+    fn from_history_iter<'a>(
+        history: impl Into<NavigationHistoryIter<'a>>,
+        state: &PositionPlotState,
+    ) -> Self {
+        let history = history.into();
         let max_time = history
             .clone()
             .map(|sample| sample.elapsed().abs())
@@ -272,20 +290,112 @@ impl PositionPlotData {
         let time_scale = time_unit.scale();
         let altitude_scale = altitude_unit.scale();
 
-        Self {
-            latitude: SeriesData::from_samples_iter(history.clone(), |sample| {
-                Some((sample.elapsed() * time_scale, sample.latitude()))
-            }),
-            longitude: SeriesData::from_samples_iter(history.clone(), |sample| {
-                Some((sample.elapsed() * time_scale, sample.longitude()))
-            }),
-            altitude: SeriesData::from_samples_iter(history.clone(), |sample| {
-                sample
-                    .altitude()
-                    .map(|altitude| (sample.elapsed() * time_scale, altitude * altitude_scale))
-            }),
+        let decimated = decimate_history(history.clone(), MAX_SERIES_SAMPLES);
+        let stride = decimated.stride();
+
+        let time_interval = min_interval(history.clone(), |_| true);
+        let altitude_interval = min_interval(history, |sample| sample.altitude().is_some());
+        let latitude_gap = SeriesData::max_gap(time_interval, stride);
+        let longitude_gap = SeriesData::max_gap(time_interval, stride);
+        let altitude_gap = SeriesData::max_gap(altitude_interval, stride);
+
+        let latitude_mapper = |sample: &NavigationHistoryEntry| {
+            Some((sample.elapsed() * time_scale, sample.latitude()))
+        };
+        let longitude_mapper = |sample: &NavigationHistoryEntry| {
+            Some((sample.elapsed() * time_scale, sample.longitude()))
+        };
+        let altitude_mapper = |sample: &NavigationHistoryEntry| {
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed() * time_scale, altitude * altitude_scale))
+        };
+
+        let latitude = SeriesData::from_samples_iter_with_gap(
+            decimated.clone(),
+            latitude_mapper,
+            latitude_gap,
+        );
+        let longitude = SeriesData::from_samples_iter_with_gap(
+            decimated.clone(),
+            longitude_mapper,
+            longitude_gap,
+        );
+        let altitude =
+            SeriesData::from_samples_iter_with_gap(decimated, altitude_mapper, altitude_gap);
+
+        let mut data = Self {
+            latitude,
+            longitude,
+            altitude,
             time_unit,
             altitude_unit,
+            x_bounds: None,
+        };
+        data.x_bounds = data.compute_x_bounds(state, time_scale);
+        data
+    }
+
+    /// Computes the shared time bounds from the view state and the newest retained sample.
+    fn compute_x_bounds(&self, state: &PositionPlotState, time_scale: f64) -> Option<[f64; 2]> {
+        let max_x = self
+            .latitude
+            .points()
+            .iter()
+            .chain(self.longitude.points().iter())
+            .chain(self.altitude.points().iter())
+            .map(|&(x, _)| x)
+            .fold(f64::NEG_INFINITY, f64::max);
+
+        if !max_x.is_finite() {
+            return None;
+        }
+
+        let min_span = time_scale;
+        let end = match state.anchor {
+            Anchor::Follow => max_x,
+            Anchor::At(elapsed) => (elapsed * time_scale).min(max_x),
+        };
+        let mut start = (end - state.span.as_secs_f64() * time_scale).max(0.0);
+        let mut end = end;
+
+        if end <= start {
+            if end == 0.0 {
+                end = min_span;
+            } else {
+                start = (end - min_span).max(0.0);
+                if start >= end {
+                    end += min_span;
+                }
+            }
+        }
+
+        Some([start, end])
+    }
+}
+
+/// State for the construction and rendering of a [`PositionPlot`]
+#[derive(Debug)]
+pub struct PositionPlotState {
+    pub span: Duration,
+    pub anchor: Anchor,
+}
+
+impl PositionPlotState {
+    /// Returns the elapsed time at the right edge of the visible window for the given history.
+    pub fn end_elapsed<const N: usize>(&self, history: &NavigationHistory<N>) -> f64 {
+        match self.anchor {
+            Anchor::Follow => history.latest_elapsed().unwrap_or_default(),
+            Anchor::At(elapsed) => elapsed,
+        }
+    }
+}
+
+impl Default for PositionPlotState {
+    fn default() -> Self {
+        Self {
+            span: POSITION_PLOT_DEFAULT_SPAN,
+            anchor: Anchor::Follow,
         }
     }
 }
@@ -378,6 +488,7 @@ impl PlotBounds {
 
     /// Returns the time span shared by all series, expanded to the right by `min_span` when it
     /// would otherwise be degenerate.
+    #[cfg(test)]
     fn x_bounds(series: &[Series<'_>], min_span: f64) -> Option<[f64; 2]> {
         let mut xs = series
             .iter()
@@ -681,13 +792,59 @@ mod tests {
     }
 
     #[test]
+    fn follow_view_uses_the_latest_default_span() {
+        let data = PositionPlotData::from_history(&position_samples(&[
+            (0.0, 53.0, Some(10.0)),
+            (50.0, 53.1, Some(20.0)),
+        ]));
+
+        assert_eq!(data.x_bounds, Some([0.0, 50.0]));
+    }
+
+    #[test]
+    fn anchored_view_uses_the_anchor_as_its_right_edge() {
+        let samples = position_samples(&[(0.0, 53.0, Some(10.0)), (40.0, 53.1, Some(20.0))]);
+        let state = PositionPlotState {
+            span: Duration::from_secs(20),
+            anchor: Anchor::At(30.0),
+        };
+        let data = PositionPlotData::from_history_iter(samples.iter(), &state);
+
+        assert_eq!(data.x_bounds, Some([10.0, 30.0]));
+    }
+
+    #[test]
+    fn position_series_are_decimated_without_breaking_runs() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64;
+                sample(
+                    elapsed,
+                    53.0 + elapsed * 1e-6,
+                    -150.0,
+                    Some(10.0),
+                    SolutionType::Sps3D,
+                )
+            })
+            .collect();
+        let data = PositionPlotData::from_history(&samples);
+
+        assert!(data.latitude.points().len() <= MAX_SERIES_SAMPLES);
+        assert!(data.longitude.points().len() <= MAX_SERIES_SAMPLES);
+        assert!(data.altitude.points().len() <= MAX_SERIES_SAMPLES);
+        assert_eq!(data.latitude.runs().count(), 1);
+        assert_eq!(data.altitude.runs().count(), 1);
+    }
+
+    #[test]
     fn iterator_construction_matches_slice_construction() {
         let samples = [
             sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
             sample(1.0, 53.1, -150.1, Some(20.0), SolutionType::RtkFixed),
         ];
         let by_slice = PositionPlot::from_history(&samples);
-        let by_iter = PositionPlot::from_history_iter(samples.iter());
+        let by_iter =
+            PositionPlot::from_history_iter(samples.iter(), &PositionPlotState::default());
 
         assert_eq!(
             by_slice.data.latitude.points(),

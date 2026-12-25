@@ -7,10 +7,14 @@ use ratatui::style::Color;
 use ratatui::symbols::Marker;
 use strum::EnumIter;
 
-use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator, SolutionType};
+use crate::gnss::SolutionType;
+use crate::gnss::history::{NavigationHistoryEntry, min_interval};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
+
+/// Maximum number of samples passed to a plot series after decimation.
+const MAX_SERIES_SAMPLES: usize = 1024;
 
 /// Owned, contiguous points for one plot series and the runs into which they are split.
 #[derive(Debug, Default)]
@@ -49,36 +53,35 @@ impl SeriesData {
     }
 
     /// Maps an iterator over navigation history entries into data points for a [`Series`].
-    ///
-    /// The iterator is cloned for the first pass, so it must be cheap to clone.
     pub fn from_samples_iter<'a>(
-        samples: impl NavigationHistoryIterator<'a>,
+        samples: impl Iterator<Item = &'a NavigationHistoryEntry> + Clone,
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        // Only samples that are actually drawn define the nominal spacing. Samples that produce no
-        // point, such as a missing altitude, must not shrink the gap threshold. Spacing is measured
-        // in elapsed time so that it is independent of the mapped plot coordinates.
-        let mut previous_elapsed: Option<f64> = None;
-        let mut min_interval: Option<f64> = None;
+        let nominal_interval = min_interval(samples.clone(), |sample| mapper(sample).is_some());
+        let max_gap = Self::max_gap(nominal_interval, 1);
+        Self::from_samples_iter_with_gap(samples, mapper, max_gap)
+    }
 
-        for sample in samples.clone() {
-            if mapper(sample).is_none() {
-                continue;
-            }
+    /// Returns the maximum elapsed-time gap that is still connected for the given stride.
+    ///
+    /// The threshold is the nominal raw spacing scaled by the decimation stride, plus the usual
+    /// tolerance for one raw sample.
+    fn max_gap(nominal_interval: Option<f64>, stride: usize) -> Option<f64> {
+        nominal_interval.map(|interval| interval * (stride as f64 - 1.0 + GAP_FACTOR))
+    }
 
-            if let Some(previous_elapsed) = previous_elapsed {
-                let interval = sample.elapsed() - previous_elapsed;
-                if interval > 0.0 {
-                    min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
-                }
-            }
-
-            previous_elapsed = Some(sample.elapsed());
-        }
-        let max_gap = min_interval.map(|interval| interval * GAP_FACTOR);
-
-        let mut points = Vec::with_capacity(samples.len());
-        let mut elapsed = Vec::with_capacity(samples.len());
+    /// Maps an iterator into data points using a precomputed gap threshold.
+    ///
+    /// The threshold must be computed from the raw samples and decimation stride so decimation
+    /// does not introduce false gaps.
+    fn from_samples_iter_with_gap<'a>(
+        samples: impl Iterator<Item = &'a NavigationHistoryEntry>,
+        mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
+        max_gap: Option<f64>,
+    ) -> Self {
+        let capacity = samples.size_hint().0;
+        let mut points = Vec::with_capacity(capacity);
+        let mut elapsed = Vec::with_capacity(capacity);
         let mut runs = Vec::new();
         let mut run_start = 0;
         let mut run_status: Option<SolutionStatus> = None;
@@ -174,6 +177,16 @@ impl SeriesData {
             (oldest.min(elapsed), newest.max(elapsed))
         }))
     }
+}
+
+/// View behaviour for the time span of a plot data series
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum Anchor {
+    /// Last sample is always the newest
+    #[default]
+    Follow,
+    /// Last sample is fixed at this elapsed time (seconds)
+    At(f64),
 }
 
 /// Broad solution status used to style plot runs.
@@ -377,6 +390,7 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::*;
+    use crate::gnss::history::decimate_history;
 
     fn sample(
         elapsed: f64,
@@ -423,6 +437,41 @@ mod tests {
         assert_eq!(by_slice.points(), by_iter.points());
         assert_eq!(by_slice.elapsed, by_iter.elapsed);
         assert_eq!(by_slice.runs().count(), by_iter.runs().count());
+    }
+
+    #[test]
+    fn decimated_series_do_not_split_on_selected_spacing() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64;
+                sample(elapsed, elapsed, 0.0, Some(0.0), SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = decimate_history(samples.iter(), 100);
+        let stride = decimated.stride();
+        let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
+        let max_gap = SeriesData::max_gap(min_interval(samples.iter(), |_| true), stride);
+        let data = SeriesData::from_samples_iter_with_gap(decimated, mapper, max_gap);
+
+        assert!(data.points().len() <= 100);
+        assert_eq!(data.runs().count(), 1);
+    }
+
+    #[test]
+    fn decimated_series_still_split_on_raw_time_gaps() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64 + if index >= 1500 { 500.0 } else { 0.0 };
+                sample(elapsed, index as f64, 0.0, Some(0.0), SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = decimate_history(samples.iter(), 100);
+        let stride = decimated.stride();
+        let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
+        let max_gap = SeriesData::max_gap(min_interval(samples.iter(), |_| true), stride);
+        let data = SeriesData::from_samples_iter_with_gap(decimated, mapper, max_gap);
+
+        assert_eq!(data.runs().count(), 2);
     }
 
     #[test]

@@ -198,6 +198,12 @@ pub trait NavigationHistorySamples<'a>:
 
     /// Returns an iterator over the raw samples before any decimation.
     fn raw(&self) -> NavigationHistoryIter<'a>;
+
+    /// Computes the minimum positive elapsed-time spacing between raw (pre-decimation) entries
+    /// accepted by `include`.
+    fn min_interval(&self, include: impl Fn(&NavigationHistoryEntry) -> bool) -> Option<f64> {
+        self.raw().min_interval(include)
+    }
 }
 
 /// Iterator over a sequence of [`NavigationHistoryEntry`] values.
@@ -213,6 +219,57 @@ pub struct NavigationHistoryIter<'a> {
 enum NavigationHistoryIterInner<'a> {
     Buffer(CircularBufferIter<'a, NavigationHistoryEntry>),
     Slice(slice::Iter<'a, NavigationHistoryEntry>),
+}
+
+impl<'a> NavigationHistoryIter<'a> {
+    /// Computes the minimum positive elapsed-time spacing between accepted entries.
+    ///
+    /// Entries for which `include` returns `false` are skipped. Spacing is measured in elapsed time
+    /// so that it is independent of any mapped coordinates.
+    pub fn min_interval(&self, include: impl Fn(&NavigationHistoryEntry) -> bool) -> Option<f64> {
+        let mut previous_elapsed: Option<f64> = None;
+        let mut min_interval: Option<f64> = None;
+
+        for sample in self.clone() {
+            if !include(sample) {
+                continue;
+            }
+
+            if let Some(previous_elapsed) = previous_elapsed {
+                let interval = sample.elapsed() - previous_elapsed;
+                if interval > 0.0 {
+                    min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
+                }
+            }
+
+            previous_elapsed = Some(sample.elapsed());
+        }
+
+        min_interval
+    }
+
+    /// Decimates this iterator to at most `max_samples` entries.
+    ///
+    /// Selection is uniform and always keeps the first and last entries. Only selected indices
+    /// are stored, never the history entries themselves.
+    pub fn decimate(self, max_samples: usize) -> DecimatedNavigationHistoryIter<'a> {
+        let len = self.len();
+        let stride = decimation_stride(len, max_samples);
+        let indices = decimation_indices(len, max_samples);
+        let back = indices.len();
+
+        DecimatedNavigationHistoryIter {
+            raw: self.clone(),
+            raw_front: self.clone(),
+            raw_back: self,
+            front_raw_index: 0,
+            back_raw_index: len.saturating_sub(1),
+            indices: Rc::from(indices),
+            front: 0,
+            back,
+            stride,
+        }
+    }
 }
 
 impl<'a> From<CircularBufferIter<'a, NavigationHistoryEntry>> for NavigationHistoryIter<'a> {
@@ -291,63 +348,7 @@ impl<'a> NavigationHistorySamples<'a> for NavigationHistoryIter<'a> {
     }
 }
 
-/// Computes the minimum positive elapsed-time spacing between accepted entries.
-///
-/// Entries for which `include` returns `false` are skipped. Spacing is measured in elapsed time
-/// so that it is independent of any mapped coordinates.
-pub fn min_interval<'a>(
-    samples: impl Iterator<Item = &'a NavigationHistoryEntry>,
-    include: impl Fn(&NavigationHistoryEntry) -> bool,
-) -> Option<f64> {
-    let mut previous_elapsed: Option<f64> = None;
-    let mut min_interval: Option<f64> = None;
-
-    for sample in samples {
-        if !include(sample) {
-            continue;
-        }
-
-        if let Some(previous_elapsed) = previous_elapsed {
-            let interval = sample.elapsed() - previous_elapsed;
-            if interval > 0.0 {
-                min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
-            }
-        }
-
-        previous_elapsed = Some(sample.elapsed());
-    }
-
-    min_interval
-}
-
-/// Decimates a navigation history iterator to at most `max_samples` entries.
-///
-/// Selection is uniform and always keeps the first and last entries. Only selected indices are
-/// stored, never the history entries themselves.
-pub fn decimate_history<'a>(
-    samples: impl Into<NavigationHistoryIter<'a>>,
-    max_samples: usize,
-) -> DecimatedNavigationHistoryIter<'a> {
-    let samples = samples.into();
-    let len = samples.len();
-    let stride = decimation_stride(len, max_samples);
-    let indices = decimation_indices(len, max_samples);
-    let back = indices.len();
-
-    DecimatedNavigationHistoryIter {
-        raw: samples.clone(),
-        raw_front: samples.clone(),
-        raw_back: samples,
-        front_raw_index: 0,
-        back_raw_index: len.saturating_sub(1),
-        indices: Rc::from(indices),
-        front: 0,
-        back,
-        stride,
-    }
-}
-
-/// Computes the raw sample indices retained by [`decimate_history`].
+/// Computes the raw sample indices retained by [`NavigationHistoryIter::decimate`].
 fn decimation_indices(len: usize, max_samples: usize) -> Vec<usize> {
     let max_samples = max_samples.max(2);
 
@@ -371,6 +372,10 @@ fn decimation_stride(len: usize, max_samples: usize) -> usize {
     }
 }
 
+/// Iterator over a decimated sequence of [`NavigationHistoryEntry`] values.
+///
+/// Useful when iterating over a large window of [`NavigationHistory`] which produces too many
+/// samples to be processed.
 #[derive(Clone)]
 pub struct DecimatedNavigationHistoryIter<'a> {
     raw: NavigationHistoryIter<'a>,
@@ -635,12 +640,16 @@ mod tests {
             entry(20.0, Some(13.0)),
         ];
 
-        assert_eq!(min_interval(samples.iter(), |_| true), Some(0.1));
+        let iter = NavigationHistoryIter::from(samples.as_slice());
+        assert_eq!(iter.min_interval(|_| true), Some(0.1));
         assert_eq!(
-            min_interval(samples.iter(), |sample| sample.altitude().is_some()),
+            iter.min_interval(|sample| sample.altitude().is_some()),
             Some(1.0)
         );
-        assert_eq!(min_interval(samples[..1].iter(), |_| true), None);
+        assert_eq!(
+            NavigationHistoryIter::from(&samples[..1]).min_interval(|_| true),
+            None
+        );
     }
 
     #[test]
@@ -648,7 +657,7 @@ mod tests {
         let samples: Vec<_> = (0..100)
             .map(|index| entry(index as f64, Some(0.0)))
             .collect();
-        let mut decimated = decimate_history(samples.iter(), 10);
+        let mut decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(10);
 
         assert_eq!(decimated.stride(), 11);
         assert_eq!(decimated.len(), 10);
@@ -670,7 +679,7 @@ mod tests {
         let samples: Vec<_> = (0..100)
             .map(|index| entry(index as f64, Some(0.0)))
             .collect();
-        let decimated = decimate_history(samples.iter(), 10);
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(10);
 
         assert_eq!(decimated.stride(), 11);
         let elapsed: Vec<_> = decimated.map(|sample| sample.elapsed()).collect();
@@ -678,6 +687,11 @@ mod tests {
             elapsed,
             vec![0.0, 11.0, 22.0, 33.0, 44.0, 55.0, 66.0, 77.0, 88.0, 99.0]
         );
-        assert_eq!(decimate_history(samples.iter(), 100).stride(), 1);
+        assert_eq!(
+            NavigationHistoryIter::from(samples.as_slice())
+                .decimate(100)
+                .stride(),
+            1
+        );
     }
 }

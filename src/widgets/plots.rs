@@ -8,7 +8,7 @@ use ratatui::symbols::Marker;
 use strum::EnumIter;
 
 use crate::gnss::SolutionType;
-use crate::gnss::history::{NavigationHistoryEntry, NavigationHistorySamples, min_interval};
+use crate::gnss::history::{NavigationHistoryEntry, NavigationHistorySamples};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
@@ -62,7 +62,7 @@ impl SeriesData {
         samples: impl NavigationHistorySamples<'a>,
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        let nominal_interval = min_interval(samples.raw(), |sample| mapper(sample).is_some());
+        let nominal_interval = samples.min_interval(|sample| mapper(sample).is_some());
         let max_gap = Self::max_gap(nominal_interval, samples.stride());
         Self::from_samples_iter_with_gap(samples, mapper, max_gap)
     }
@@ -395,7 +395,7 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::*;
-    use crate::gnss::history::decimate_history;
+    use crate::gnss::history::NavigationHistoryIter;
 
     fn sample(
         elapsed: f64,
@@ -437,10 +437,8 @@ mod tests {
         ];
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
         let by_slice = SeriesData::from_samples(&samples, mapper);
-        let by_iter = SeriesData::from_samples_iter(
-            crate::gnss::history::NavigationHistoryIter::from(samples.as_slice()),
-            mapper,
-        );
+        let by_iter =
+            SeriesData::from_samples_iter(NavigationHistoryIter::from(samples.as_slice()), mapper);
 
         assert_eq!(by_slice.points(), by_iter.points());
         assert_eq!(by_slice.elapsed, by_iter.elapsed);
@@ -455,7 +453,7 @@ mod tests {
                 sample(elapsed, elapsed, 0.0, Some(0.0), SolutionType::Sps3D)
             })
             .collect();
-        let decimated = decimate_history(samples.iter(), 100);
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
         let data = SeriesData::from_samples_iter(decimated, mapper);
 
@@ -471,7 +469,7 @@ mod tests {
                 sample(elapsed, index as f64, 0.0, Some(0.0), SolutionType::Sps3D)
             })
             .collect();
-        let decimated = decimate_history(samples.iter(), 100);
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
         let data = SeriesData::from_samples_iter(decimated, mapper);
 
@@ -487,7 +485,7 @@ mod tests {
                 sample(elapsed, elapsed, 0.0, altitude, SolutionType::Sps3D)
             })
             .collect();
-        let decimated = decimate_history(samples.iter(), 100);
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
         let data = SeriesData::from_samples_iter(decimated, |sample| {
             sample
                 .altitude()

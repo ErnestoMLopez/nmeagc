@@ -13,9 +13,7 @@ use strum::IntoEnumIterator;
 use super::{
     Anchor, LengthUnit, MAX_SERIES_SAMPLES, SeriesData, SolutionStatus, TimeUnit, format_span,
 };
-use crate::gnss::history::{
-    NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter, decimate_history,
-};
+use crate::gnss::history::{NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter};
 
 /// Default visible time span for the position plots.
 const POSITION_PLOT_DEFAULT_SPAN: Duration = Duration::from_secs(100);
@@ -289,7 +287,7 @@ impl PositionPlotData {
         let time_scale = time_unit.scale();
         let altitude_scale = altitude_unit.scale();
 
-        let decimated = decimate_history(history, MAX_SERIES_SAMPLES);
+        let decimated = history.decimate(MAX_SERIES_SAMPLES);
 
         let latitude_mapper = |sample: &NavigationHistoryEntry| {
             Some((sample.elapsed() * time_scale, sample.latitude()))

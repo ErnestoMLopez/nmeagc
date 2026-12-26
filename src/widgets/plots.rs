@@ -7,10 +7,14 @@ use ratatui::style::Color;
 use ratatui::symbols::Marker;
 use strum::EnumIter;
 
-use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator, SolutionType};
+use crate::gnss::SolutionType;
+use crate::gnss::history::{NavigationHistoryEntry, NavigationHistorySamples};
 
 /// Maximum multiple of the nominal sample spacing that is still connected by a line.
 const GAP_FACTOR: f64 = 1.5;
+
+/// Maximum number of samples passed to a plot series after decimation.
+const MAX_SERIES_SAMPLES: usize = 1024;
 
 /// Owned, contiguous points for one plot series and the runs into which they are split.
 #[derive(Debug, Default)]
@@ -45,40 +49,44 @@ impl SeriesData {
         samples: &[NavigationHistoryEntry],
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        Self::from_samples_iter(samples.iter(), mapper)
+        use crate::gnss::history::NavigationHistoryIter;
+
+        Self::from_samples_iter(NavigationHistoryIter::from(samples), mapper)
     }
 
     /// Maps an iterator over navigation history entries into data points for a [`Series`].
     ///
-    /// The iterator is cloned for the first pass, so it must be cheap to clone.
+    /// The gap threshold is derived from the raw samples and the iterator's decimation stride so
+    /// that decimation does not introduce false gaps.
     pub fn from_samples_iter<'a>(
-        samples: impl NavigationHistoryIterator<'a>,
+        samples: impl NavigationHistorySamples<'a>,
         mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
     ) -> Self {
-        // Only samples that are actually drawn define the nominal spacing. Samples that produce no
-        // point, such as a missing altitude, must not shrink the gap threshold. Spacing is measured
-        // in elapsed time so that it is independent of the mapped plot coordinates.
-        let mut previous_elapsed: Option<f64> = None;
-        let mut min_interval: Option<f64> = None;
+        let nominal_interval = samples.min_interval(|sample| mapper(sample).is_some());
+        let max_gap = Self::max_gap(nominal_interval, samples.stride());
+        Self::from_samples_iter_with_gap(samples, mapper, max_gap)
+    }
 
-        for sample in samples.clone() {
-            if mapper(sample).is_none() {
-                continue;
-            }
+    /// Returns the maximum elapsed-time gap that is still connected for the given stride.
+    ///
+    /// The threshold is the nominal raw spacing scaled by the decimation stride, plus the usual
+    /// tolerance for one raw sample.
+    fn max_gap(nominal_interval: Option<f64>, stride: usize) -> Option<f64> {
+        nominal_interval.map(|interval| interval * (stride as f64 - 1.0 + GAP_FACTOR))
+    }
 
-            if let Some(previous_elapsed) = previous_elapsed {
-                let interval = sample.elapsed() - previous_elapsed;
-                if interval > 0.0 {
-                    min_interval = Some(min_interval.map_or(interval, |min| min.min(interval)));
-                }
-            }
-
-            previous_elapsed = Some(sample.elapsed());
-        }
-        let max_gap = min_interval.map(|interval| interval * GAP_FACTOR);
-
-        let mut points = Vec::with_capacity(samples.len());
-        let mut elapsed = Vec::with_capacity(samples.len());
+    /// Maps an iterator into data points using a precomputed gap threshold.
+    ///
+    /// The threshold must be computed from the raw samples and decimation stride so decimation
+    /// does not introduce false gaps.
+    fn from_samples_iter_with_gap<'a>(
+        samples: impl Iterator<Item = &'a NavigationHistoryEntry>,
+        mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
+        max_gap: Option<f64>,
+    ) -> Self {
+        let capacity = samples.size_hint().0;
+        let mut points = Vec::with_capacity(capacity);
+        let mut elapsed = Vec::with_capacity(capacity);
         let mut runs = Vec::new();
         let mut run_start = 0;
         let mut run_status: Option<SolutionStatus> = None;
@@ -174,6 +182,16 @@ impl SeriesData {
             (oldest.min(elapsed), newest.max(elapsed))
         }))
     }
+}
+
+/// View behaviour for the time span of a plot data series
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum Anchor {
+    /// Last sample is always the newest
+    #[default]
+    Follow,
+    /// Last sample is fixed at this elapsed time (seconds)
+    At(f64),
 }
 
 /// Broad solution status used to style plot runs.
@@ -377,6 +395,7 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::*;
+    use crate::gnss::history::NavigationHistoryIter;
 
     fn sample(
         elapsed: f64,
@@ -418,11 +437,63 @@ mod tests {
         ];
         let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
         let by_slice = SeriesData::from_samples(&samples, mapper);
-        let by_iter = SeriesData::from_samples_iter(samples.iter(), mapper);
+        let by_iter =
+            SeriesData::from_samples_iter(NavigationHistoryIter::from(samples.as_slice()), mapper);
 
         assert_eq!(by_slice.points(), by_iter.points());
         assert_eq!(by_slice.elapsed, by_iter.elapsed);
         assert_eq!(by_slice.runs().count(), by_iter.runs().count());
+    }
+
+    #[test]
+    fn decimated_series_do_not_split_on_selected_spacing() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64;
+                sample(elapsed, elapsed, 0.0, Some(0.0), SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
+        let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
+        let data = SeriesData::from_samples_iter(decimated, mapper);
+
+        assert!(data.points().len() <= 100);
+        assert_eq!(data.runs().count(), 1);
+    }
+
+    #[test]
+    fn decimated_series_still_split_on_raw_time_gaps() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64 + if index >= 1500 { 500.0 } else { 0.0 };
+                sample(elapsed, index as f64, 0.0, Some(0.0), SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
+        let mapper = |sample: &NavigationHistoryEntry| Some((sample.elapsed(), sample.latitude()));
+        let data = SeriesData::from_samples_iter(decimated, mapper);
+
+        assert_eq!(data.runs().count(), 2);
+    }
+
+    #[test]
+    fn decimated_series_respect_missing_values() {
+        let samples: Vec<_> = (0..3000)
+            .map(|index| {
+                let elapsed = index as f64;
+                let altitude = (index != 1500).then_some(index as f64);
+                sample(elapsed, elapsed, 0.0, altitude, SolutionType::Sps3D)
+            })
+            .collect();
+        let decimated = NavigationHistoryIter::from(samples.as_slice()).decimate(100);
+        let data = SeriesData::from_samples_iter(decimated, |sample| {
+            sample
+                .altitude()
+                .map(|altitude| (sample.elapsed(), altitude))
+        });
+
+        assert!(data.points().len() <= 100);
+        assert_eq!(data.runs().count(), 1);
     }
 
     #[test]

@@ -15,7 +15,8 @@ use nmea::sentences::{FixType, GgaData, GllData, GnsData, GsaData, GsvData, RmcD
 
 use crate::app::{App, AppEvent};
 use crate::event::{Event, EventThread};
-use crate::gnss::{Gnss, GnssSignal, NavigationHistoryEntry, SolutionType, SvData};
+use crate::gnss::history::NavigationHistoryEntry;
+use crate::gnss::{Gnss, GnssSignal, SolutionType, SvData};
 use crate::replay::{ReplayThrottle, ReplayTimestamp};
 
 /// NMEA messages relevant to the application, already parsed from their raw sentence.

@@ -1,4 +1,5 @@
 use std::iter;
+use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -10,7 +11,7 @@ use ratatui::widgets::{
 };
 
 use crate::frames::{Ellipsoid, Lla, LocalFrame};
-use crate::gnss::{NavigationHistoryEntry, NavigationHistoryIterator};
+use crate::gnss::history::NavigationHistoryIter;
 use crate::widgets::plots::{LengthUnit, SeriesData, SolutionStatus, format_span};
 
 pub struct ScatterPlot<'a> {
@@ -21,15 +22,16 @@ pub struct ScatterPlot<'a> {
 }
 
 impl<'a> ScatterPlot<'a> {
-    /// Creates a scatter plot from navigation history entries.
-    pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter())
-    }
+    /// Fixed visible time span for the scatter plot.
+    pub const TIME_SPAN: Duration = Duration::from_hours(1);
 
-    /// Creates a scatter plot from an iterator over navigation history entries.
-    pub fn from_history_iter<'b>(history: impl NavigationHistoryIterator<'b>) -> Self {
+    /// Creates a scatter plot from an iterator over navigation history entries and view state.
+    pub fn from_history<'b>(
+        history: impl Into<NavigationHistoryIter<'b>>,
+        state: &ScatterPlotState,
+    ) -> Self {
         Self {
-            data: ScatterPlotData::from_history_iter(history),
+            data: ScatterPlotData::from_history_iter(history.into(), state),
             colormap: Colormap::default(),
             block: None,
             style: Style::default(),
@@ -202,20 +204,16 @@ type ScatterGroup<'a> = ((SolutionStatus, SolutionAgeLevel), &'a [(f64, f64)]);
 struct ScatterPlotData {
     east_north: SeriesData,
     length_unit: LengthUnit,
+    bound: Option<f64>,
 }
 
 impl ScatterPlotData {
-    #[cfg(test)]
-    fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter())
-    }
-
-    /// Builds plot data anchored at the first history entry, selecting the display unit from
+    /// Builds plot data anchored at the newest history entry, selecting the display unit from
     /// the largest horizontal extent in the history.
-    fn from_history_iter<'a>(history: impl NavigationHistoryIterator<'a>) -> Self {
+    fn from_history_iter<'a>(history: NavigationHistoryIter<'a>, state: &ScatterPlotState) -> Self {
         let origin = history
             .clone()
-            .next()
+            .next_back()
             .map(|entry| {
                 Lla::new(
                     entry.latitude(),
@@ -251,6 +249,7 @@ impl ScatterPlotData {
         Self {
             east_north: data,
             length_unit,
+            bound: state.bound.filter(|bound| bound.is_finite()),
         }
     }
 
@@ -260,6 +259,10 @@ impl ScatterPlotData {
 
         if self.east_north.points().is_empty() {
             return None;
+        }
+
+        if let Some(bound_meters) = self.bound {
+            return Some((bound_meters * self.length_unit.scale()).max(MIN_BOUND));
         }
 
         let extent = self
@@ -315,6 +318,13 @@ impl ScatterPlotData {
 
         groups
     }
+}
+
+/// State for the construction and rendering of a [`ScatterPlot`]
+#[derive(Debug, Default)]
+pub struct ScatterPlotState {
+    /// Manual half-width of the square plot in meters; `None` selects an automatic bound.
+    pub bound: Option<f64>,
 }
 
 /// Relative age level of a scatter point, where zero is newest and [`Self::COUNT`] - 1 is oldest.
@@ -462,6 +472,7 @@ mod tests {
 
     use super::*;
     use crate::gnss::SolutionType;
+    use crate::gnss::history::NavigationHistoryEntry;
 
     fn sample(
         elapsed: f64,
@@ -478,6 +489,14 @@ mod tests {
             solution_type,
         )
         .with_elapsed(elapsed)
+    }
+
+    fn scatter_data(history: &[NavigationHistoryEntry]) -> ScatterPlotData {
+        ScatterPlotData::from_history_iter(history.into(), &ScatterPlotState::default())
+    }
+
+    fn scatter_plot(history: &[NavigationHistoryEntry]) -> ScatterPlot<'static> {
+        ScatterPlot::from_history(history, &ScatterPlotState::default())
     }
 
     fn buffer_to_string(buffer: &Buffer) -> String {
@@ -505,28 +524,29 @@ mod tests {
         ScatterPlotData {
             east_north: SeriesData::from_samples(&samples, |_| Some((0.0, extent))),
             length_unit: LengthUnit::Meters,
+            bound: None,
         }
     }
 
     #[test]
     fn empty_history_renders_a_placeholder() {
-        let rendered = render_to_string(ScatterPlot::from_history(&[]), 40, 12);
+        let rendered = render_to_string(scatter_plot(&[]), 40, 12);
 
         assert!(rendered.contains("Waiting for position data..."));
     }
 
     #[test]
-    fn first_entry_is_the_origin() {
+    fn newest_entry_is_the_origin() {
         let samples = [
             sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
             sample(1.0, 53.001, -150.0, Some(10.0), SolutionType::Sps3D),
         ];
-        let data = ScatterPlotData::from_history(&samples);
-        let first = data.east_north.points()[0];
+        let data = scatter_data(&samples);
+        let newest = data.east_north.points()[1];
 
-        assert!(first.0.abs() < 1e-6);
-        assert!(first.1.abs() < 1e-6);
-        assert!(data.east_north.points()[1].1 > 0.0);
+        assert!(newest.0.abs() < 1e-6);
+        assert!(newest.1.abs() < 1e-6);
+        assert!(data.east_north.points()[0].1 < 0.0);
     }
 
     #[test]
@@ -535,8 +555,8 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
             sample(1.0, 53.001, -150.0, Some(20.0), SolutionType::RtkFixed),
         ];
-        let by_slice = ScatterPlot::from_history(&samples);
-        let by_iter = ScatterPlot::from_history_iter(samples.iter());
+        let by_slice = scatter_plot(&samples);
+        let by_iter = ScatterPlot::from_history(samples.iter(), &ScatterPlotState::default());
 
         assert_eq!(
             by_slice.data.east_north.points(),
@@ -547,19 +567,19 @@ mod tests {
 
     #[test]
     fn units_are_selected_from_the_track_extent() {
-        let short = ScatterPlotData::from_history(&[
+        let short = scatter_data(&[
             sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
             sample(1.0, 53.001, -150.0, Some(0.0), SolutionType::Sps3D),
         ]);
         assert_eq!(short.length_unit, LengthUnit::Meters);
-        assert!(short.east_north.points()[1].1 > 10.0);
+        assert!(short.east_north.points()[0].1 < -10.0);
 
-        let long = ScatterPlotData::from_history(&[
+        let long = scatter_data(&[
             sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
             sample(1.0, 53.02, -150.0, Some(0.0), SolutionType::Sps3D),
         ]);
         assert_eq!(long.length_unit, LengthUnit::Kilometers);
-        assert!(long.east_north.points()[1].1 > 1.0);
+        assert!(long.east_north.points()[0].1 < -1.0);
     }
 
     #[test]
@@ -567,6 +587,33 @@ mod tests {
         assert_eq!(data_with_extent(3.2).bound(), Some(3.4));
         assert_eq!(data_with_extent(120.0).bound(), Some(126.0));
         assert_eq!(data_with_extent(180.0).bound(), Some(189.0));
+    }
+
+    #[test]
+    fn manual_bound_overrides_auto_fit_in_meters() {
+        assert_eq!(ScatterPlotState::default().bound, None);
+
+        let samples = [
+            sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
+            sample(1.0, 53.001, -150.0, Some(0.0), SolutionType::Sps3D),
+        ];
+        let plot =
+            ScatterPlot::from_history(samples.iter(), &ScatterPlotState { bound: Some(50.0) });
+        assert_eq!(plot.data.length_unit, LengthUnit::Meters);
+        assert_eq!(plot.data.bound(), Some(50.0));
+
+        let long_samples = [
+            sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
+            sample(1.0, 53.02, -150.0, Some(0.0), SolutionType::Sps3D),
+        ];
+        let long_plot = ScatterPlot::from_history(
+            long_samples.iter(),
+            &ScatterPlotState {
+                bound: Some(2000.0),
+            },
+        );
+        assert_eq!(long_plot.data.length_unit, LengthUnit::Kilometers);
+        assert_eq!(long_plot.data.bound(), Some(2.0));
     }
 
     #[test]
@@ -651,10 +698,10 @@ mod tests {
 
     #[test]
     fn colormap_builder_selects_the_color_scale() {
-        let plot = ScatterPlot::from_history(&[]).colormap(Colormap::Jet);
+        let plot = scatter_plot(&[]).colormap(Colormap::Jet);
 
         assert_eq!(plot.colormap, Colormap::Jet);
-        assert_eq!(ScatterPlot::from_history(&[]).colormap, Colormap::Turbo);
+        assert_eq!(scatter_plot(&[]).colormap, Colormap::Turbo);
     }
 
     #[test]
@@ -666,7 +713,7 @@ mod tests {
             sample(30.0, 53.0003, -150.0, Some(0.0), SolutionType::Manual),
             sample(40.0, 53.0004, -150.0, Some(0.0), SolutionType::Invalid),
         ];
-        let data = ScatterPlotData::from_history(&samples);
+        let data = scatter_data(&samples);
         let groups = data.group_points();
         let counts: std::collections::HashMap<_, _> = groups
             .iter()
@@ -720,7 +767,7 @@ mod tests {
                 )
             })
             .collect();
-        let data = ScatterPlotData::from_history(&samples);
+        let data = scatter_data(&samples);
         let points = data.east_north.points();
         let groups = data.group_points();
 
@@ -741,6 +788,7 @@ mod tests {
                 Some((sample.elapsed() * 3.2, sample.elapsed() * -3.2))
             }),
             length_unit: LengthUnit::Meters,
+            bound: None,
         };
 
         assert_eq!(data.bound(), Some(3.4));
@@ -758,7 +806,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
         terminal
             .draw(|frame| {
-                frame.render_widget(ScatterPlot::from_history(&samples), frame.area());
+                frame.render_widget(scatter_plot(&samples), frame.area());
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -792,7 +840,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 frame.render_widget(
-                    ScatterPlot::from_history(&samples).colormap(Colormap::Viridis),
+                    scatter_plot(&samples).colormap(Colormap::Viridis),
                     frame.area(),
                 );
             })
@@ -823,7 +871,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
         terminal
             .draw(|frame| {
-                frame.render_widget(ScatterPlot::from_history(&samples), frame.area());
+                frame.render_widget(scatter_plot(&samples), frame.area());
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -867,7 +915,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 frame.render_widget(
-                    ScatterPlot::from_history(&samples).colormap(Colormap::Viridis),
+                    scatter_plot(&samples).colormap(Colormap::Viridis),
                     frame.area(),
                 );
             })
@@ -896,7 +944,7 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
             sample(1.0, 53.0001, -150.0, Some(0.0), SolutionType::Sps3D),
         ];
-        let rendered = render_to_string(ScatterPlot::from_history(&samples), 60, 7);
+        let rendered = render_to_string(scatter_plot(&samples), 60, 7);
 
         assert!(!rendered.contains("Estimated"));
         assert!(!rendered.contains("span"));
@@ -908,7 +956,7 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(0.0), SolutionType::Sps3D),
             sample(1.0, 53.001, -150.0, Some(0.0), SolutionType::Sps3D),
         ];
-        let plot = ScatterPlot::from_history(&samples);
+        let plot = scatter_plot(&samples);
         let bound = plot.data.bound().unwrap();
         let rendered = render_to_string(plot, 60, 20);
 

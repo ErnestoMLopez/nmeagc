@@ -20,16 +20,19 @@ use strum::{Display, EnumIter, FromRepr};
 
 use crate::cli::{Cli, DataSource};
 use crate::event::{Event, EventHandler, EventThread, run_tui_handler};
-use crate::gnss::{NavigationData, NavigationHistory, SvData};
+use crate::gnss::history::NavigationHistory;
+use crate::gnss::{NavigationData, SvData};
 use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, run_nmea_handler};
 use crate::replay::ReplayThrottle;
 use crate::setup::{AppSetup, SetupAction};
+use crate::widgets::plots::position_plot::PositionPlotState;
+use crate::widgets::plots::scatter_plot::ScatterPlotState;
 
 /// Maximum amount of NMEA sentences to store and render in the raw data tab
 const MAX_RAW_NMEA_LOGS: usize = 1000;
 
 /// Maximum amount of navigation history entries to store for the graphics UI
-const MAX_NAV_HISTORY: usize = 24 * 60 * 60;
+const MAX_NAV_HISTORY: usize = 3 * 24 * 60 * 60;
 
 /// Minimum time between navigation history entries
 const MIN_NAV_HISTORY_INTERVAL: Duration = Duration::from_secs(1);
@@ -48,6 +51,8 @@ pub struct App {
     pub event_handler: EventHandler,
     /// Current tab.
     pub tab: AppTab,
+    /// Persistent widgets and widgets state
+    pub widgets: AppWidgets,
     /// Last navigation solution available.
     pub nav_data: NavigationData,
     /// Navigation history.
@@ -78,6 +83,7 @@ impl App {
             mouse_position: None,
             event_handler: EventHandler::new(),
             tab: AppTab::default(),
+            widgets: AppWidgets::default(),
             nav_data: NavigationData::default(),
             nav_history: NavigationHistory::new(MIN_NAV_HISTORY_INTERVAL),
             sv_data: Vec::new(),
@@ -417,6 +423,13 @@ impl AppTab {
             Self::Raw => "   Raw   ",
         }
     }
+}
+
+/// Widgets state and persistent widgets if needed in the [`App`]
+#[derive(Debug, Default)]
+pub struct AppWidgets {
+    pub position_plot_state: PositionPlotState,
+    pub scatter_plot_state: ScatterPlotState,
 }
 
 #[cfg(test)]

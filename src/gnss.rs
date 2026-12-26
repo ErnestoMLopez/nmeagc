@@ -106,6 +106,15 @@ impl From<GnssSignal> for Gnss {
 }
 
 impl Gnss {
+    /// Approximate semi-major axis of the GPS constellation orbit [m].
+    const GPS_ORBIT_RADIUS: f64 = 26_560_000.0;
+    /// Approximate semi-major axis of the GLONASS constellation orbit [m].
+    const GLONASS_ORBIT_RADIUS: f64 = 25_510_000.0;
+    /// Approximate semi-major axis of the Galileo constellation orbit [m].
+    const GALILEO_ORBIT_RADIUS: f64 = 29_600_000.0;
+    /// Approximate semi-major axis of the BeiDou MEO constellation orbit [m].
+    const BEIDOU_ORBIT_RADIUS: f64 = 27_900_000.0;
+
     pub const fn as_str(&self) -> &'static str {
         match self {
             Gnss::Gps => "GPS",
@@ -133,6 +142,15 @@ impl Gnss {
             Gnss::Galileo => "GAL",
             Gnss::Beidou => "BDS",
             Gnss::Other => "UNK",
+        }
+    }
+
+    pub const fn nominal_orbit_radius(&self) -> f64 {
+        match *self {
+            Gnss::Gps | Gnss::Other => Self::GPS_ORBIT_RADIUS,
+            Gnss::Glonass => Self::GLONASS_ORBIT_RADIUS,
+            Gnss::Galileo => Self::GALILEO_ORBIT_RADIUS,
+            Gnss::Beidou => Self::BEIDOU_ORBIT_RADIUS,
         }
     }
 }

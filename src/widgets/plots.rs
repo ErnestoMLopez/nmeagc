@@ -1,6 +1,8 @@
 pub mod groundtrack_plot;
 pub mod position_plot;
+pub mod satellite;
 pub mod scatter_plot;
+pub mod skyplot;
 
 use std::ops::Range;
 

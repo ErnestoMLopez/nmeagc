@@ -7,14 +7,16 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
 use strum::IntoEnumIterator;
 
 use crate::app::{App, AppTab};
+use crate::frames::Lla;
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
-use crate::widgets::plots::groundtrack_plot::{self, GroundtrackPlot};
+use crate::widgets::plots::groundtrack_plot::GroundtrackPlot;
 use crate::widgets::plots::position_plot::PositionPlot;
+use crate::widgets::plots::satellite::approximate_satellites;
 use crate::widgets::plots::scatter_plot::{Colormap, ScatterPlot};
+use crate::widgets::plots::skyplot::{Skyplot, SkyplotSatellite};
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
-use crate::widgets::skyplot::{Skyplot, SkyplotSatellite};
 
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
@@ -164,10 +166,24 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
 
     let block = Block::bordered().title("Navigation").style(THEME.borders);
     let groundtrack_history = app.nav_history.recent(GroundtrackPlot::TIME_SPAN);
+    let satellites = groundtrack_history
+        .clone()
+        .next_back()
+        .map(|entry| {
+            let receiver = Lla::new(
+                entry.latitude(),
+                entry.longitude(),
+                entry.altitude().unwrap_or(0.0),
+            );
+            approximate_satellites(&app.sv_data, receiver)
+        })
+        .unwrap_or_default();
     let groundtrack_state = &app.widgets.groundtrack_plot_state;
     let groundtrack = GroundtrackPlot::from_history(groundtrack_history, groundtrack_state)
         .block(Block::bordered().title("Groundtrack").style(THEME.borders))
-        .style(THEME.content);
+        .style(THEME.content)
+        .with_satellites(satellites)
+        .with_hover(app.mouse_position);
 
     frame.render_widget(block, nav_area);
     frame.render_widget(groundtrack, map_area);

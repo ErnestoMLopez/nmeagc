@@ -1,25 +1,32 @@
 use std::time::Duration;
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::symbols::Marker;
-use ratatui::widgets::canvas::{Canvas, Line as CanvasLine, Map, MapResolution, Points};
+use ratatui::widgets::canvas::{Canvas, Context, Line as CanvasLine, Map, MapResolution, Points};
 use ratatui::widgets::{Block, BlockExt, Widget};
+use strum::IntoEnumIterator;
 
+use super::satellite::{
+    GroundtrackSatellite, PlotableSatellite, SatelliteInfo, SatelliteState, render_satellite_info,
+    render_satellite_legend,
+};
 use super::{MAX_SERIES_SAMPLES, PlotBounds, SeriesData};
 use crate::gnss::history::NavigationHistoryIter;
 use crate::widgets::plots::SolutionStatus;
 
 pub struct GroundtrackPlot<'a> {
     data: GroundtrackPlotData,
+    satellites: Vec<GroundtrackSatellite>,
     block: Option<Block<'a>>,
     style: Style,
+    mouse_position: Option<(u16, u16)>,
 }
 
 impl<'a> GroundtrackPlot<'a> {
     /// Visible time span for the groundtrack plot.
-    pub const TIME_SPAN: Duration = Duration::from_hours(24);
+    pub const TIME_SPAN: Duration = Duration::from_hours(3);
 
     /// Creates a groundtrack plot from an iterator over navigation history entries and view state.
     pub fn from_history<'b>(
@@ -28,9 +35,25 @@ impl<'a> GroundtrackPlot<'a> {
     ) -> Self {
         Self {
             data: GroundtrackPlotData::from_history_iter(history.into(), state),
+            satellites: Vec::new(),
             block: None,
             style: Style::default(),
+            mouse_position: None,
         }
+    }
+
+    /// Sets the resolved satellites to overlay on the map.
+    #[must_use = "method moves the value of self and returns the modified value"]
+    pub fn with_satellites(mut self, satellites: Vec<GroundtrackSatellite>) -> Self {
+        self.satellites = satellites;
+        self
+    }
+
+    /// Enables satellite hover information at the given terminal cell.
+    #[must_use = "method moves the value of self and returns the modified value"]
+    pub fn with_hover(mut self, mouse_position: Option<(u16, u16)>) -> Self {
+        self.mouse_position = mouse_position;
+        self
     }
 
     /// Surrounds the [`GroundtrackPlot`] widget with a [`Block`].
@@ -56,10 +79,28 @@ impl<'a> Widget for GroundtrackPlot<'a> {
             return;
         }
 
+        let (plot_area, info_area) = Self::split_area(widget_area);
+        if plot_area.is_empty() {
+            return;
+        }
+
         let bounds = self.data.bounds;
         let last_position = self.data.last_position;
         let track = &self.data.track;
         let background_color = self.style.bg.unwrap_or(Color::Reset);
+        let svs: Vec<_> = self
+            .satellites
+            .iter()
+            .filter_map(|satellite| {
+                let (x, y) = satellite.position()?;
+                Some(PlotableSatellite::new(
+                    Color::from(satellite.gnss()),
+                    x,
+                    y,
+                    satellite.state(),
+                ))
+            })
+            .collect();
 
         let canvas = Canvas::default()
             .background_color(background_color)
@@ -72,48 +113,120 @@ impl<'a> Widget for GroundtrackPlot<'a> {
                     resolution: MapResolution::High,
                 });
                 ctx.layer();
-
-                for run in track.runs() {
-                    let marker = Marker::from(run.status);
-                    let color = match run.status {
-                        SolutionStatus::Sps => Color::Green,
-                        SolutionStatus::Rtk => Color::Green,
-                        SolutionStatus::Filtered => Color::Green,
-                        SolutionStatus::Propagated => Color::Yellow,
-                        SolutionStatus::Manual => Color::Magenta,
-                        SolutionStatus::Invalid => Color::Red,
-                    };
-
-                    ctx.marker(marker);
-                    if run.points.len() == 1 {
-                        ctx.draw(&Points {
-                            coords: run.points,
-                            color,
-                        });
-                    } else {
-                        for points in run.points.windows(2) {
-                            ctx.draw(&CanvasLine::new(
-                                points[0].0,
-                                points[0].1,
-                                points[1].0,
-                                points[1].1,
-                                color,
-                            ));
-                        }
-                    }
-                }
-
-                if let Some((x, y)) = last_position {
-                    ctx.marker(Marker::Dot);
-                    let coords = [(x, y)];
-                    ctx.draw(&Points {
-                        coords: &coords,
-                        color: Color::LightRed,
-                    });
-                }
+                Self::draw_groundtrack(ctx, track);
+                ctx.layer();
+                Self::draw_satellites(ctx, &svs);
+                ctx.layer();
+                Self::draw_last_position(ctx, last_position);
             });
 
-        canvas.render(widget_area, buf);
+        canvas.render(plot_area, buf);
+
+        if let Some(satellite) = self.detect_hovered_satellite(&svs, plot_area) {
+            let info = SatelliteInfo::from(satellite);
+            render_satellite_info(info_area, buf, self.style, info);
+        } else {
+            render_satellite_legend(info_area, buf, self.style);
+        }
+    }
+}
+
+impl<'a> GroundtrackPlot<'a> {
+    fn draw_groundtrack(ctx: &mut Context, track: &SeriesData) {
+        for run in track.runs() {
+            let marker = Marker::from(run.status);
+            let color = match run.status {
+                SolutionStatus::Sps => Color::Green,
+                SolutionStatus::Rtk => Color::Green,
+                SolutionStatus::Filtered => Color::Green,
+                SolutionStatus::Propagated => Color::Yellow,
+                SolutionStatus::Manual => Color::Magenta,
+                SolutionStatus::Invalid => Color::Red,
+            };
+
+            ctx.marker(marker);
+            if run.points.len() == 1 {
+                ctx.draw(&Points {
+                    coords: run.points,
+                    color,
+                });
+            } else {
+                for points in run.points.windows(2) {
+                    ctx.draw(&CanvasLine::new(
+                        points[0].0,
+                        points[0].1,
+                        points[1].0,
+                        points[1].1,
+                        color,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn draw_last_position(ctx: &mut Context, last_position: Option<(f64, f64)>) {
+        if let Some((x, y)) = last_position {
+            ctx.marker(Marker::Dot);
+            let coords = [(x, y)];
+            ctx.draw(&Points {
+                coords: &coords,
+                color: Color::LightRed,
+            });
+        }
+    }
+
+    fn draw_satellites(ctx: &mut Context, satellites: &[PlotableSatellite]) {
+        for state in SatelliteState::iter() {
+            ctx.marker(state.marker());
+
+            for satellite in satellites
+                .iter()
+                .filter(|satellite| satellite.state == state)
+            {
+                ctx.draw(satellite);
+            }
+        }
+    }
+
+    fn split_area(area: Rect) -> (Rect, Rect) {
+        let layout = Layout::vertical([Constraint::Fill(1), Constraint::Max(3)]);
+        let [plot_area, info_area] = area.layout(&layout);
+
+        (plot_area, info_area)
+    }
+
+    fn detect_hovered_satellite(
+        &self,
+        satellites: &[PlotableSatellite],
+        plot_area: Rect,
+    ) -> Option<&GroundtrackSatellite> {
+        let mouse = Position::from(self.mouse_position?);
+        if !plot_area.contains(mouse) {
+            return None;
+        }
+
+        let bounds = self.data.bounds;
+        let width = bounds.x_max - bounds.x_min;
+        let height = bounds.y_max - bounds.y_min;
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+
+        let mouse_x = f64::from(mouse.x - plot_area.x) + 0.5;
+        let mouse_y = f64::from(mouse.y - plot_area.y) + 0.5;
+        let threshold = 1.5;
+
+        satellites
+            .iter()
+            .enumerate()
+            .filter_map(|(index, satellite)| {
+                let screen_x = (satellite.x - bounds.x_min) / width * f64::from(plot_area.width);
+                let screen_y = (bounds.y_max - satellite.y) / height * f64::from(plot_area.height);
+                let distance = (screen_x - mouse_x).hypot(screen_y - mouse_y);
+                (distance <= threshold).then_some((index, distance))
+            })
+            .min_by(|(_, left), (_, right)| left.total_cmp(right))
+            .and_then(|(index, _)| self.satellites.get(index))
     }
 }
 
@@ -303,6 +416,75 @@ mod tests {
             rendered
                 .chars()
                 .any(|symbol| ('\u{2800}'..='\u{28ff}').contains(&symbol))
+        );
+    }
+
+    #[test]
+    fn satellites_are_overlaid_and_show_info_on_hover() {
+        use crate::gnss::Gnss;
+        use crate::widgets::plots::satellite::{GroundtrackSatellite, SatelliteState};
+
+        let samples = [sample(0.0, 0.0, 0.0, SolutionType::Sps3D)];
+        let satellite = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 0.0, 0.0);
+        let rendered = render_to_string(
+            groundtrack_plot(&samples).with_satellites(vec![satellite]),
+            80,
+            24,
+        );
+        assert!(rendered.contains("Visible"));
+        assert!(rendered.contains("Used"));
+
+        let satellite = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 0.0, 0.0);
+        let rendered = render_to_string(
+            groundtrack_plot(&samples)
+                .with_satellites(vec![satellite])
+                .with_hover(Some((40, 10))),
+            80,
+            24,
+        );
+        assert!(rendered.contains("GNSS: GPS"));
+        assert!(rendered.contains("SVID: 02"));
+        assert!(rendered.contains("Latitude: 0.00"));
+    }
+
+    #[test]
+    fn hover_detection_uses_map_bounds() {
+        use crate::gnss::Gnss;
+        use crate::widgets::plots::satellite::{GroundtrackSatellite, SatelliteState};
+
+        let samples = [sample(0.0, 0.0, 0.0, SolutionType::Sps3D)];
+        let satellites = vec![GroundtrackSatellite::new(
+            Gnss::Gps,
+            2,
+            SatelliteState::Used,
+            0.0,
+            0.0,
+        )];
+        let mut plot = groundtrack_plot(&samples).with_satellites(satellites);
+        plot.mouse_position = Some((40, 10));
+
+        let plot_area = Rect::new(0, 0, 80, 21);
+        let plotable: Vec<_> = plot
+            .satellites
+            .iter()
+            .filter_map(|satellite| {
+                let (x, y) = satellite.position()?;
+                Some(PlotableSatellite::new(
+                    Color::from(satellite.gnss()),
+                    x,
+                    y,
+                    satellite.state(),
+                ))
+            })
+            .collect();
+
+        let hovered = plot.detect_hovered_satellite(&plotable, plot_area);
+        assert_eq!(hovered.map(|satellite| satellite.svid()), Some(2));
+
+        plot.mouse_position = Some((0, 0));
+        assert!(
+            plot.detect_hovered_satellite(&plotable, plot_area)
+                .is_none()
         );
     }
 

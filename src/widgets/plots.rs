@@ -64,26 +64,6 @@ impl SeriesData {
     ) -> Self {
         let nominal_interval = samples.min_interval(|sample| mapper(sample).is_some());
         let max_gap = Self::max_gap(nominal_interval, samples.stride());
-        Self::from_samples_iter_with_gap(samples, mapper, max_gap)
-    }
-
-    /// Returns the maximum elapsed-time gap that is still connected for the given stride.
-    ///
-    /// The threshold is the nominal raw spacing scaled by the decimation stride, plus the usual
-    /// tolerance for one raw sample.
-    fn max_gap(nominal_interval: Option<f64>, stride: usize) -> Option<f64> {
-        nominal_interval.map(|interval| interval * (stride as f64 - 1.0 + GAP_FACTOR))
-    }
-
-    /// Maps an iterator into data points using a precomputed gap threshold.
-    ///
-    /// The threshold must be computed from the raw samples and decimation stride so decimation
-    /// does not introduce false gaps.
-    fn from_samples_iter_with_gap<'a>(
-        samples: impl Iterator<Item = &'a NavigationHistoryEntry>,
-        mapper: impl Fn(&NavigationHistoryEntry) -> Option<(f64, f64)>,
-        max_gap: Option<f64>,
-    ) -> Self {
         let capacity = samples.size_hint().0;
         let mut points = Vec::with_capacity(capacity);
         let mut elapsed = Vec::with_capacity(capacity);
@@ -181,6 +161,14 @@ impl SeriesData {
         Some(elapsed.fold((first, first), |(oldest, newest), elapsed| {
             (oldest.min(elapsed), newest.max(elapsed))
         }))
+    }
+
+    /// Returns the maximum elapsed-time gap that is still connected for the given stride.
+    ///
+    /// The threshold is the nominal raw spacing scaled by the decimation stride, plus the usual
+    /// tolerance for one raw sample.
+    fn max_gap(nominal_interval: Option<f64>, stride: usize) -> Option<f64> {
+        nominal_interval.map(|interval| interval * (stride as f64 - 1.0 + GAP_FACTOR))
     }
 }
 

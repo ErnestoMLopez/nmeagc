@@ -25,18 +25,13 @@ pub struct PositionPlot<'a> {
 }
 
 impl<'a> PositionPlot<'a> {
-    /// Creates a position plot from navigation history entries.
-    pub fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter(), &PositionPlotState::default())
-    }
-
     /// Creates a position plot from an iterator over navigation history entries.
-    pub fn from_history_iter<'b>(
+    pub fn from_history<'b>(
         history: impl Into<NavigationHistoryIter<'b>>,
         state: &PositionPlotState,
     ) -> Self {
         Self {
-            data: PositionPlotData::from_history_iter(history, state),
+            data: PositionPlotData::from_history_iter(history.into(), state),
             block: None,
             style: Style::default(),
         }
@@ -259,19 +254,11 @@ struct PositionPlotData {
 }
 
 impl PositionPlotData {
-    /// Builds plot data whose time axis is in seconds and whose altitude is in meters, selecting
-    /// the display units from the largest value in each dataset.
-    #[cfg(test)]
-    fn from_history(history: &[NavigationHistoryEntry]) -> Self {
-        Self::from_history_iter(history.iter(), &PositionPlotState::default())
-    }
-
     /// Builds plot data from a navigation history iterator and view state.
     fn from_history_iter<'a>(
-        history: impl Into<NavigationHistoryIter<'a>>,
+        history: NavigationHistoryIter<'a>,
         state: &PositionPlotState,
     ) -> Self {
-        let history = history.into();
         let max_time = history
             .clone()
             .map(|sample| sample.elapsed().abs())
@@ -537,6 +524,14 @@ mod tests {
             .collect()
     }
 
+    fn position_data(history: &[NavigationHistoryEntry]) -> PositionPlotData {
+        PositionPlotData::from_history_iter(history.into(), &PositionPlotState::default())
+    }
+
+    fn position_plot(history: &[NavigationHistoryEntry]) -> PositionPlot<'static> {
+        PositionPlot::from_history(history, &PositionPlotState::default())
+    }
+
     fn series_data(data: &[(f64, f64)]) -> SeriesData {
         let samples = samples(data, SolutionType::Sps3D);
 
@@ -661,7 +656,7 @@ mod tests {
 
     #[test]
     fn units_are_selected_from_the_largest_values() {
-        let short = PositionPlotData::from_history(&position_samples(&[
+        let short = position_data(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
             (40.0, 53.1, Some(60.0)),
         ]));
@@ -669,7 +664,7 @@ mod tests {
         assert_eq!(short.time_unit, TimeUnit::Seconds);
         assert_eq!(short.altitude_unit, LengthUnit::Meters);
 
-        let medium = PositionPlotData::from_history(&position_samples(&[
+        let medium = position_data(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
             (61.0, 53.1, Some(60.0)),
         ]));
@@ -677,7 +672,7 @@ mod tests {
         assert_eq!(medium.time_unit, TimeUnit::Minutes);
         assert_eq!(medium.altitude_unit, LengthUnit::Meters);
 
-        let long = PositionPlotData::from_history(&position_samples(&[
+        let long = position_data(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
             (3601.0, 53.1, Some(1500.0)),
         ]));
@@ -685,7 +680,7 @@ mod tests {
         assert_eq!(long.time_unit, TimeUnit::Hours);
         assert_eq!(long.altitude_unit, LengthUnit::Kilometers);
 
-        let very_long = PositionPlotData::from_history(&position_samples(&[
+        let very_long = position_data(&position_samples(&[
             (0.0, 53.0, Some(50.0)),
             (86_401.0, 53.1, Some(60.0)),
         ]));
@@ -696,7 +691,7 @@ mod tests {
 
     #[test]
     fn from_samples_converts_to_the_selected_units() {
-        let data = PositionPlotData::from_history(&position_samples(&[
+        let data = position_data(&position_samples(&[
             (0.0, 53.0, Some(500.0)),
             (7200.0, 53.1, Some(2000.0)),
         ]));
@@ -774,7 +769,7 @@ mod tests {
 
     #[test]
     fn follow_view_uses_the_latest_default_span() {
-        let data = PositionPlotData::from_history(&position_samples(&[
+        let data = position_data(&position_samples(&[
             (0.0, 53.0, Some(10.0)),
             (50.0, 53.1, Some(20.0)),
         ]));
@@ -789,7 +784,7 @@ mod tests {
             span: Duration::from_secs(20),
             anchor: Anchor::At(30.0),
         };
-        let data = PositionPlotData::from_history_iter(samples.iter(), &state);
+        let data = PositionPlotData::from_history_iter(samples.iter().into(), &state);
 
         assert_eq!(data.x_bounds, Some([10.0, 30.0]));
     }
@@ -808,7 +803,7 @@ mod tests {
                 )
             })
             .collect();
-        let data = PositionPlotData::from_history(&samples);
+        let data = position_data(&samples);
 
         assert!(data.latitude.points().len() <= MAX_SERIES_SAMPLES);
         assert!(data.longitude.points().len() <= MAX_SERIES_SAMPLES);
@@ -823,9 +818,8 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(10.0), SolutionType::Sps3D),
             sample(1.0, 53.1, -150.1, Some(20.0), SolutionType::RtkFixed),
         ];
-        let by_slice = PositionPlot::from_history(&samples);
-        let by_iter =
-            PositionPlot::from_history_iter(samples.iter(), &PositionPlotState::default());
+        let by_slice = position_plot(&samples);
+        let by_iter = PositionPlot::from_history(samples.iter(), &PositionPlotState::default());
 
         assert_eq!(
             by_slice.data.latitude.points(),
@@ -849,7 +843,7 @@ mod tests {
             sample(0.0, 53.0, -150.0, Some(0.1), SolutionType::Sps3D),
             sample(1.0, 53.1, -150.1, Some(0.2), SolutionType::Sps3D),
         ];
-        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
+        let rendered = render_to_string(position_plot(&samples), 40, 24);
 
         let lines: Vec<&str> = rendered.lines().collect();
         let axis_columns: Vec<Option<usize>> = (0..3)
@@ -868,7 +862,7 @@ mod tests {
     #[test]
     fn only_the_bottom_plot_renders_the_time_axis() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
+        let rendered = render_to_string(position_plot(&samples), 40, 24);
 
         assert_eq!(rendered.matches("Time [s]").count(), 1);
     }
@@ -876,7 +870,7 @@ mod tests {
     #[test]
     fn every_plot_renders_an_axis_line() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let rendered = render_to_string(PositionPlot::from_history(&samples), 40, 24);
+        let rendered = render_to_string(position_plot(&samples), 40, 24);
 
         let axis_rows = rendered.lines().filter(|line| line.contains('─')).count();
 
@@ -891,7 +885,7 @@ mod tests {
             sample(2.0, 2.0, 2.0, Some(3.0), SolutionType::RtkFixed),
         ];
         let rendered = render_to_string(
-            PositionPlot::from_history(&samples).block(Block::new().borders(Borders::ALL)),
+            position_plot(&samples).block(Block::new().borders(Borders::ALL)),
             100,
             24,
         );
@@ -908,7 +902,7 @@ mod tests {
 
     #[test]
     fn legend_is_rendered_without_data() {
-        let rendered = render_to_string(PositionPlot::from_history(&[]), 100, 24);
+        let rendered = render_to_string(position_plot(&[]), 100, 24);
 
         assert!(rendered.contains("Invalid"));
         assert!(rendered.contains("SPS"));
@@ -918,14 +912,14 @@ mod tests {
     #[test]
     fn legend_is_skipped_in_short_areas() {
         let samples = samples(&[(0.0, 1.0), (1.0, 2.0)], SolutionType::Sps3D);
-        let rendered = render_to_string(PositionPlot::from_history(&samples), 60, 6);
+        let rendered = render_to_string(position_plot(&samples), 60, 6);
 
         assert!(!rendered.contains("3D"));
     }
 
     #[test]
     fn empty_plot_renders_a_placeholder() {
-        let rendered = render_to_string(PositionPlot::from_history(&[]), 40, 12);
+        let rendered = render_to_string(position_plot(&[]), 40, 12);
 
         assert!(rendered.contains("Waiting for position data..."));
     }

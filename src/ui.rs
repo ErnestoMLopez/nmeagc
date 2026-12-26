@@ -138,12 +138,12 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
     let scatter_state = &app.widgets.scatter_plot_state;
     let position_end = position_state.end_elapsed(&app.nav_history);
     let position_history = app.nav_history.window(position_state.span, position_end);
-    let scatter_history = app.nav_history.recent(ScatterPlot::SPAN);
-    let scatter_plot = ScatterPlot::from_history_iter(scatter_history, scatter_state)
+    let scatter_history = app.nav_history.recent(ScatterPlot::TIME_SPAN);
+    let scatter_plot = ScatterPlot::from_history(scatter_history, scatter_state)
         .block(Block::bordered().title("Scatter plot").style(THEME.borders))
         .colormap(Colormap::Viridis)
         .style(THEME.content);
-    let position_plots = PositionPlot::from_history_iter(position_history, position_state)
+    let position_plots = PositionPlot::from_history(position_history, position_state)
         .block(
             Block::bordered()
                 .title("Position plot")

@@ -172,16 +172,6 @@ impl SeriesData {
     }
 }
 
-/// View behaviour for the time span of a plot data series
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub enum Anchor {
-    /// Last sample is always the newest
-    #[default]
-    Follow,
-    /// Last sample is fixed at this elapsed time (seconds)
-    At(f64),
-}
-
 /// Broad solution status used to style plot runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Hash)]
 enum SolutionStatus {
@@ -256,6 +246,16 @@ impl From<SolutionStatus> for Marker {
             SolutionStatus::Invalid => Self::Custom('x'),
         }
     }
+}
+
+/// View behaviour for the time span of a plot data series
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum PlotAnchor {
+    /// Last sample is always the newest
+    #[default]
+    Follow,
+    /// Last sample is fixed at this elapsed time (seconds)
+    At(f64),
 }
 
 /// Unit used to display a linear axis.

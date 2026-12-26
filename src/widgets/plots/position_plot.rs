@@ -11,7 +11,7 @@ use ratatui::widgets::{
 use strum::IntoEnumIterator;
 
 use super::{
-    Anchor, LengthUnit, MAX_SERIES_SAMPLES, SeriesData, SolutionStatus, TimeUnit, format_span,
+    LengthUnit, MAX_SERIES_SAMPLES, PlotAnchor, SeriesData, SolutionStatus, TimeUnit, format_span,
 };
 use crate::gnss::history::{NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter};
 
@@ -321,8 +321,8 @@ impl PositionPlotData {
 
         let min_span = time_scale;
         let end = match state.anchor {
-            Anchor::Follow => max_x,
-            Anchor::At(elapsed) => (elapsed * time_scale).min(max_x),
+            PlotAnchor::Follow => max_x,
+            PlotAnchor::At(elapsed) => (elapsed * time_scale).min(max_x),
         };
         let mut start = (end - state.span.as_secs_f64() * time_scale).max(0.0);
         let mut end = end;
@@ -346,15 +346,15 @@ impl PositionPlotData {
 #[derive(Debug)]
 pub struct PositionPlotState {
     pub span: Duration,
-    pub anchor: Anchor,
+    pub anchor: PlotAnchor,
 }
 
 impl PositionPlotState {
     /// Returns the elapsed time at the right edge of the visible window for the given history.
     pub fn end_elapsed<const N: usize>(&self, history: &NavigationHistory<N>) -> f64 {
         match self.anchor {
-            Anchor::Follow => history.latest_elapsed().unwrap_or_default(),
-            Anchor::At(elapsed) => elapsed,
+            PlotAnchor::Follow => history.latest_elapsed().unwrap_or_default(),
+            PlotAnchor::At(elapsed) => elapsed,
         }
     }
 }
@@ -363,7 +363,7 @@ impl Default for PositionPlotState {
     fn default() -> Self {
         Self {
             span: POSITION_PLOT_DEFAULT_SPAN,
-            anchor: Anchor::Follow,
+            anchor: PlotAnchor::Follow,
         }
     }
 }
@@ -782,7 +782,7 @@ mod tests {
         let samples = position_samples(&[(0.0, 53.0, Some(10.0)), (40.0, 53.1, Some(20.0))]);
         let state = PositionPlotState {
             span: Duration::from_secs(20),
-            anchor: Anchor::At(30.0),
+            anchor: PlotAnchor::At(30.0),
         };
         let data = PositionPlotData::from_history_iter(samples.iter().into(), &state);
 

@@ -31,7 +31,7 @@ use crate::widgets::plots::scatter_plot::ScatterPlotState;
 const MAX_RAW_NMEA_LOGS: usize = 1000;
 
 /// Maximum amount of navigation history entries to store for the graphics UI
-const MAX_NAV_HISTORY: usize = 24 * 60 * 60;
+const MAX_NAV_HISTORY: usize = 3 * 24 * 60 * 60;
 
 /// Minimum time between navigation history entries
 const MIN_NAV_HISTORY_INTERVAL: Duration = Duration::from_secs(1);

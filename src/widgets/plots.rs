@@ -1,3 +1,4 @@
+pub mod groundtrack_plot;
 pub mod position_plot;
 pub mod scatter_plot;
 
@@ -245,6 +246,57 @@ impl From<SolutionStatus> for Marker {
             SolutionStatus::Manual => Self::Custom('■'),
             SolutionStatus::Invalid => Self::Custom('x'),
         }
+    }
+}
+
+/// Rectangular bounds of a plot viewport in data coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotBounds {
+    /// Left edge.
+    pub x_min: f64,
+    /// Right edge.
+    pub x_max: f64,
+    /// Bottom edge.
+    pub y_min: f64,
+    /// Top edge.
+    pub y_max: f64,
+}
+
+impl PlotBounds {
+    /// Creates bounds from explicit minimum and maximum coordinates.
+    pub const fn new(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> Self {
+        Self {
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+        }
+    }
+
+    /// Returns full-world longitude and latitude bounds.
+    pub const fn world() -> Self {
+        Self::new(-180.0, 180.0, -90.0, 90.0)
+    }
+
+    /// Builds tight bounds containing all points, or `None` when there are no points.
+    fn from_points(points: &[(f64, f64)]) -> Option<Self> {
+        let (&(x, y), rest) = points.split_first()?;
+        let mut bounds = Self::new(x, x, y, y);
+
+        for &(x, y) in rest {
+            bounds.x_min = bounds.x_min.min(x);
+            bounds.x_max = bounds.x_max.max(x);
+            bounds.y_min = bounds.y_min.min(y);
+            bounds.y_max = bounds.y_max.max(y);
+        }
+
+        Some(bounds)
+    }
+
+    /// Pads the y range so that a constant or single-valued series remains visible.
+    fn y_bounds(self, min_y_pad: f64) -> [f64; 2] {
+        let y_pad = ((self.y_max - self.y_min) * 0.05).max(min_y_pad);
+        [self.y_min - y_pad, self.y_max + y_pad]
     }
 }
 

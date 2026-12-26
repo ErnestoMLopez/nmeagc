@@ -11,7 +11,8 @@ use ratatui::widgets::{
 use strum::IntoEnumIterator;
 
 use super::{
-    LengthUnit, MAX_SERIES_SAMPLES, PlotAnchor, SeriesData, SolutionStatus, TimeUnit, format_span,
+    LengthUnit, MAX_SERIES_SAMPLES, PlotAnchor, PlotBounds, SeriesData, SolutionStatus, TimeUnit,
+    format_span,
 };
 use crate::gnss::history::{NavigationHistory, NavigationHistoryEntry, NavigationHistoryIter};
 
@@ -413,45 +414,13 @@ impl<'a> Series<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PlotBounds {
-    x_min: f64,
-    x_max: f64,
-    y_min: f64,
-    y_max: f64,
-}
-
 impl PlotBounds {
     /// Builds the complete bounds for a single series: the shared x range plus its padded y range.
     fn for_series(series: &Series<'_>, x_bounds: [f64; 2]) -> Option<Self> {
         let bounds = Self::from_points(series.data.points())?;
         let [y_min, y_max] = bounds.y_bounds(series.min_y_pad);
 
-        Some(Self {
-            x_min: x_bounds[0],
-            x_max: x_bounds[1],
-            y_min,
-            y_max,
-        })
-    }
-
-    fn from_points(points: &[(f64, f64)]) -> Option<Self> {
-        let (&(x, y), rest) = points.split_first()?;
-        let mut bounds = Self {
-            x_min: x,
-            x_max: x,
-            y_min: y,
-            y_max: y,
-        };
-
-        for &(x, y) in rest {
-            bounds.x_min = bounds.x_min.min(x);
-            bounds.x_max = bounds.x_max.max(x);
-            bounds.y_min = bounds.y_min.min(y);
-            bounds.y_max = bounds.y_max.max(y);
-        }
-
-        Some(bounds)
+        Some(Self::new(x_bounds[0], x_bounds[1], y_min, y_max))
     }
 
     /// Returns the time span shared by all series, expanded to the right by `min_span` when it
@@ -474,12 +443,6 @@ impl PlotBounds {
         } else {
             Some([min, min + min_span])
         }
-    }
-
-    /// Pads the y range so that a constant or single-valued series remains visible.
-    fn y_bounds(self, min_y_pad: f64) -> [f64; 2] {
-        let y_pad = ((self.y_max - self.y_min) * 0.05).max(min_y_pad);
-        [self.y_min - y_pad, self.y_max + y_pad]
     }
 }
 

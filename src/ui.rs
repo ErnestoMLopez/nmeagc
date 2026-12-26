@@ -2,9 +2,7 @@ use clap::{crate_name, crate_version};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, HorizontalAlignment, Layout, Margin, Offset, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::canvas::{Canvas, Circle, Map, MapResolution, Points, Rectangle};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
 use strum::IntoEnumIterator;
 
@@ -12,6 +10,7 @@ use crate::app::{App, AppTab};
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
+use crate::widgets::plots::groundtrack_plot::{self, GroundtrackPlot};
 use crate::widgets::plots::position_plot::PositionPlot;
 use crate::widgets::plots::scatter_plot::{Colormap, ScatterPlot};
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
@@ -164,48 +163,14 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
     let [nav_area, map_area] = area.layout(&layout);
 
     let block = Block::bordered().title("Navigation").style(THEME.borders);
-
-    let coordinates = app
-        .nav_data
-        .longitude
-        .zip(app.nav_data.latitude)
-        .map(|(longitude, latitude)| (longitude.degrees(), latitude.degrees()));
-
-    let map = Canvas::default()
-        .block(Block::bordered().title("Worldmap").style(THEME.borders))
-        .background_color(THEME.root.bg.unwrap_or(Color::Reset))
-        .marker(Marker::Braille)
-        .x_bounds([-180.0, 180.0])
-        .y_bounds([-90.0, 90.0])
-        .paint(|ctx| {
-            ctx.draw(&Map {
-                color: Color::White,
-                resolution: MapResolution::High,
-            });
-            ctx.layer();
-            if let Some((lon, lat)) = coordinates {
-                ctx.draw(&Rectangle {
-                    x: lon,
-                    y: lat,
-                    width: 1.0,
-                    height: 1.0,
-                    color: Color::Yellow,
-                });
-                ctx.draw(&Points {
-                    coords: &[(lon, lat)],
-                    color: Color::LightRed,
-                });
-                ctx.draw(&Circle {
-                    x: lon,
-                    y: lat,
-                    radius: 10.0,
-                    color: Color::Green,
-                });
-            }
-        });
+    let groundtrack_history = app.nav_history.recent(GroundtrackPlot::TIME_SPAN);
+    let groundtrack_state = &app.widgets.groundtrack_plot_state;
+    let groundtrack = GroundtrackPlot::from_history(groundtrack_history, groundtrack_state)
+        .block(Block::bordered().title("Groundtrack").style(THEME.borders))
+        .style(THEME.content);
 
     frame.render_widget(block, nav_area);
-    frame.render_widget(map, map_area);
+    frame.render_widget(groundtrack, map_area);
 }
 
 fn render_raw_tab(app: &App, frame: &mut Frame, area: Rect) {

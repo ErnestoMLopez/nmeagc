@@ -25,6 +25,7 @@ use crate::gnss::{NavigationData, SvData};
 use crate::nmea::{NmeaGnssMessage, NmeaParserData, RawNmeaLog, run_nmea_handler};
 use crate::replay::ReplayThrottle;
 use crate::setup::{AppSetup, SetupAction};
+use crate::widgets::plots::groundtrack_plot::GroundtrackPlotState;
 use crate::widgets::plots::position_plot::PositionPlotState;
 use crate::widgets::plots::scatter_plot::ScatterPlotState;
 
@@ -428,6 +429,7 @@ impl AppTab {
 /// Widgets state and persistent widgets if needed in the [`App`]
 #[derive(Debug, Default)]
 pub struct AppWidgets {
+    pub groundtrack_plot_state: GroundtrackPlotState,
     pub position_plot_state: PositionPlotState,
     pub scatter_plot_state: ScatterPlotState,
 }

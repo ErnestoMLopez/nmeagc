@@ -254,15 +254,16 @@ impl SvData {
 
     /// Returns the satellite's ECEF position, if available.
     ///
-    /// Currently, [`SvData`] does not have fields to store the ECEF position, so this method always returns None
+    /// Currently, [`SvData`] does not have fields to store the ECEF position, so this method always
+    /// returns None
     pub fn ecef_position(&self) -> Option<Ecef> {
         None
     }
 
     /// Returns the observed topocentric position with unit range when both angles are valid.
     ///
-    /// Currently, [`SvData`] does not contain slant range, so `Aer::range` is normalized to `1.0` and
-    /// represents direction only.
+    /// Currently, [`SvData`] does not contain slant range, so `Aer::range` is normalized to `1.0`
+    /// and represents direction only.
     pub fn topocentric_position(&self) -> Option<Aer> {
         let elevation = f64::from(self.elevation?);
         let azimuth = f64::from(self.azimuth?);

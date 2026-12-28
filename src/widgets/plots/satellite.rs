@@ -7,8 +7,8 @@ use ratatui::widgets::canvas::{Painter, Shape};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, Widget};
 use strum::{EnumIter, IntoEnumIterator};
 
-use crate::frames::{Aer, Ecef, Ellipsoid, Lla, LocalFrame};
-use crate::gnss::{Gnss, SvData};
+use crate::frames::{Ecef, Ellipsoid};
+use crate::gnss::Gnss;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
 pub enum SatelliteState {
@@ -46,18 +46,6 @@ impl SatelliteState {
     }
 }
 
-impl From<&SvData> for SatelliteState {
-    fn from(sv: &SvData) -> Self {
-        if sv.signals().iter().any(|signal| signal.is_used) {
-            Self::Used
-        } else if !sv.signals().is_empty() {
-            Self::Tracked
-        } else {
-            Self::Visible
-        }
-    }
-}
-
 impl From<Gnss> for Color {
     fn from(gnss: Gnss) -> Self {
         match gnss {
@@ -71,59 +59,112 @@ impl From<Gnss> for Color {
 }
 
 /// A projected satellite marker ready for canvas rendering.
-pub(super) struct PlotableSatellite {
-    color: Color,
+pub(super) struct PlotableSatellite<'a> {
+    satellite: &'a Satellite,
     pub(super) x: f64,
     pub(super) y: f64,
-    pub(super) state: SatelliteState,
 }
 
-impl PlotableSatellite {
-    pub(super) const fn new(color: Color, x: f64, y: f64, state: SatelliteState) -> Self {
-        Self { color, x, y, state }
+impl<'a> PlotableSatellite<'a> {
+    pub(super) const fn new(satellite: &'a Satellite, x: f64, y: f64) -> Self {
+        Self { satellite, x, y }
+    }
+
+    pub(super) const fn state(&self) -> SatelliteState {
+        self.satellite.state()
+    }
+
+    pub(super) const fn satellite(&self) -> &'a Satellite {
+        self.satellite
+    }
+
+    fn color(&self) -> Color {
+        Color::from(self.satellite.gnss())
     }
 }
 
-impl Shape for PlotableSatellite {
+impl Shape for PlotableSatellite<'_> {
     fn draw(&self, painter: &mut Painter) {
         if let Some((x, y)) = painter.get_point(self.x, self.y) {
-            painter.paint(x, y, self.color);
+            painter.paint(x, y, self.color());
         }
     }
 }
 
-/// A satellite resolved to a geographic position for map rendering.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GroundtrackSatellite {
+/// Coordinate representation used to place a satellite in a plot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SatellitePosition {
+    /// Topocentric elevation and azimuth (°) relative to the receiver.
+    Topocentric { elevation: f64, azimuth: f64 },
+    /// Geodetic latitude and longitude [º] on WGS84.
+    Geodetic { latitude: f64, longitude: f64 },
+    /// Earth-Centered, Earth-Fixed coordinates [m].
+    Ecef(Ecef),
+}
+
+/// A satellite shared by the plots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Satellite {
     gnss: Gnss,
     svid: u8,
     state: SatelliteState,
-    latitude: f64,
-    longitude: f64,
-    elevation: Option<f64>,
-    azimuth: Option<f64>,
+    position: SatellitePosition,
 }
 
-impl GroundtrackSatellite {
-    /// Creates a satellite at the resolved geographic position.
-    pub fn new(gnss: Gnss, svid: u8, state: SatelliteState, latitude: f64, longitude: f64) -> Self {
+impl Satellite {
+    /// Creates a satellite with its identity, state, and position representation.
+    pub const fn new(
+        gnss: Gnss,
+        svid: u8,
+        state: SatelliteState,
+        position: SatellitePosition,
+    ) -> Self {
         Self {
             gnss,
             svid,
             state,
-            latitude,
-            longitude,
-            elevation: None,
-            azimuth: None,
+            position,
         }
     }
 
-    /// Attaches the receiver-relative angles used by the hover panel.
-    #[must_use = "method moves the value of self and returns the modified value"]
-    pub fn with_observation(mut self, elevation: f64, azimuth: f64) -> Self {
-        self.elevation = Some(elevation);
-        self.azimuth = Some(azimuth);
-        self
+    /// Creates a satellite with topocentric elevation and azimuth [º].
+    pub const fn from_topocentric(
+        gnss: Gnss,
+        svid: u8,
+        state: SatelliteState,
+        elevation: f64,
+        azimuth: f64,
+    ) -> Self {
+        Self::new(
+            gnss,
+            svid,
+            state,
+            SatellitePosition::Topocentric { elevation, azimuth },
+        )
+    }
+
+    /// Creates a satellite with geodetic latitude and longitude [º].
+    pub const fn from_geodetic(
+        gnss: Gnss,
+        svid: u8,
+        state: SatelliteState,
+        latitude: f64,
+        longitude: f64,
+    ) -> Self {
+        Self::new(
+            gnss,
+            svid,
+            state,
+            SatellitePosition::Geodetic {
+                latitude,
+                longitude,
+            },
+        )
+    }
+
+    /// Creates a satellite with Earth-Centered, Earth-Fixed coordinates [m].
+    pub const fn from_ecef(gnss: Gnss, svid: u8, state: SatelliteState, ecef: Ecef) -> Self {
+        Self::new(gnss, svid, state, SatellitePosition::Ecef(ecef))
     }
 
     pub const fn gnss(&self) -> Gnss {
@@ -138,131 +179,37 @@ impl GroundtrackSatellite {
         self.state
     }
 
-    pub const fn latitude(&self) -> f64 {
-        self.latitude
+    pub const fn position(&self) -> SatellitePosition {
+        self.position
     }
 
-    pub const fn longitude(&self) -> f64 {
-        self.longitude
+    /// Returns the topocentric elevation and azimuth [º] when available.
+    pub const fn topocentric(&self) -> Option<(f64, f64)> {
+        match self.position {
+            SatellitePosition::Topocentric { elevation, azimuth } => Some((elevation, azimuth)),
+            _ => None,
+        }
     }
 
-    pub const fn elevation(&self) -> Option<f64> {
-        self.elevation
+    pub fn ecef(&self) -> Option<Ecef> {
+        match self.position {
+            SatellitePosition::Ecef(ecef) => Some(ecef),
+            _ => None,
+        }
     }
 
-    pub const fn azimuth(&self) -> Option<f64> {
-        self.azimuth
-    }
-
-    /// Returns longitude/latitude map coordinates when the resolved position is valid.
-    pub fn position(&self) -> Option<(f64, f64)> {
-        let valid = self.latitude.is_finite()
-            && self.longitude.is_finite()
-            && (-90.0..=90.0).contains(&self.latitude)
-            && (-180.0..=180.0).contains(&self.longitude);
-
-        valid.then_some((self.longitude, self.latitude))
-    }
-}
-
-/// Estimates map satellites from receiver-relative NMEA geometry.
-///
-/// This adapter assumes each satellite lies on a sphere at the nominal constellation orbit
-/// radius. Callers can replace it with another source that constructs [`GroundtrackSatellite`]
-/// values directly from exact orbital data.
-pub fn approximate_satellites(sv_data: &[SvData], receiver: Lla) -> Vec<GroundtrackSatellite> {
-    if !receiver.latitude.is_finite()
-        || !receiver.longitude.is_finite()
-        || !receiver.height.is_finite()
-    {
-        return Vec::new();
-    }
-
-    let origin = receiver.to_ecef(Ellipsoid::WGS84);
-    let frame = LocalFrame::new(receiver, Ellipsoid::WGS84);
-
-    sv_data
-        .iter()
-        .filter_map(|sv| {
-            let (lla, elevation, azimuth) = approximate_satellite_lla(sv, origin, &frame)?;
-            Some(
-                GroundtrackSatellite::new(
-                    sv.gnss,
-                    sv.svid,
-                    SatelliteState::from(sv),
-                    lla.latitude,
-                    lla.longitude,
-                )
-                .with_observation(elevation, azimuth),
-            )
-        })
-        .collect()
-}
-
-/// Intersects the satellite line of sight with its nominal orbit sphere.
-fn approximate_satellite_lla(
-    sv: &SvData,
-    origin: Ecef,
-    frame: &LocalFrame,
-) -> Option<(Lla, f64, f64)> {
-    let elevation = f64::from(sv.elevation?);
-    let azimuth = f64::from(sv.azimuth?);
-
-    if !elevation.is_finite() || !azimuth.is_finite() || !(0.0..=90.0).contains(&elevation) {
-        return None;
-    }
-
-    let enu = Aer::new(azimuth, elevation, 1.0).to_enu();
-    let anchor = frame.enu_to_ecef(enu);
-    let direction = Ecef::new(
-        anchor.x - origin.x,
-        anchor.y - origin.y,
-        anchor.z - origin.z,
-    );
-    let orbit_radius = sv.gnss.nominal_orbit_radius();
-    let along = origin.x * direction.x + origin.y * direction.y + origin.z * direction.z;
-    let offset = origin.x.powi(2) + origin.y.powi(2) + origin.z.powi(2) - orbit_radius.powi(2);
-    let discriminant = along.mul_add(along, -offset);
-
-    if !discriminant.is_finite() || discriminant < 0.0 {
-        return None;
-    }
-
-    let distance = -along + discriminant.sqrt();
-    if !distance.is_finite() || distance <= 0.0 {
-        return None;
-    }
-
-    let satellite = Ecef::new(
-        origin.x + distance * direction.x,
-        origin.y + distance * direction.y,
-        origin.z + distance * direction.z,
-    );
-    let lla = satellite.to_lla(Ellipsoid::WGS84);
-
-    (lla.latitude.is_finite() && lla.longitude.is_finite()).then_some((lla, elevation, azimuth))
-}
-
-/// Information shown in the satellite hover panel.
-#[derive(Debug, Clone, Copy)]
-pub struct SatelliteInfo {
-    pub gnss: Gnss,
-    pub svid: u8,
-    pub elevation: Option<f64>,
-    pub azimuth: Option<f64>,
-    pub latitude: Option<f64>,
-    pub longitude: Option<f64>,
-}
-
-impl From<&GroundtrackSatellite> for SatelliteInfo {
-    fn from(satellite: &GroundtrackSatellite) -> Self {
-        Self {
-            gnss: satellite.gnss,
-            svid: satellite.svid,
-            elevation: satellite.elevation,
-            azimuth: satellite.azimuth,
-            latitude: Some(satellite.latitude),
-            longitude: Some(satellite.longitude),
+    /// Returns the geodetic latitude and longitude [º], converting ECEF positions on WGS84.
+    pub fn geodetic(&self) -> Option<(f64, f64)> {
+        match self.position {
+            SatellitePosition::Geodetic {
+                latitude,
+                longitude,
+            } => Some((latitude, longitude)),
+            SatellitePosition::Ecef(ecef) => {
+                let lla = ecef.to_lla(Ellipsoid::WGS84);
+                Some((lla.latitude, lla.longitude))
+            }
+            SatellitePosition::Topocentric { .. } => None,
         }
     }
 }
@@ -303,31 +250,28 @@ pub fn render_satellite_legend(area: Rect, buf: &mut Buffer, style: Style) {
 }
 
 /// Renders the shared satellite hover information table.
-pub fn render_satellite_info(area: Rect, buf: &mut Buffer, style: Style, info: SatelliteInfo) {
-    let upper = info
-        .elevation
-        .map(|elevation| format!("Elevation: {elevation}º"))
-        .or_else(|| {
-            info.latitude
-                .map(|latitude| format!("Latitude: {latitude:.2}º"))
-        })
-        .unwrap_or_else(|| "Elevation: -".to_string());
-    let lower = info
-        .azimuth
-        .map(|azimuth| format!("Azimuth:   {azimuth}º"))
-        .or_else(|| {
-            info.longitude
-                .map(|longitude| format!("Longitude: {longitude:.2}º"))
-        })
-        .unwrap_or_else(|| "Azimuth:   -".to_string());
+pub fn render_satellite_info(area: Rect, buf: &mut Buffer, style: Style, satellite: &Satellite) {
+    let (upper, lower) = if let Some((elevation, azimuth)) = satellite.topocentric() {
+        (
+            format!("Elevation: {elevation}º"),
+            format!("Azimuth:   {azimuth}º"),
+        )
+    } else if let Some((latitude, longitude)) = satellite.geodetic() {
+        (
+            format!("Latitude: {latitude:.2}º"),
+            format!("Longitude: {longitude:.2}º"),
+        )
+    } else {
+        ("Elevation: -".to_string(), "Azimuth:   -".to_string())
+    };
 
     let rows = [
         Row::new([
-            Cell::from(format!("GNSS: {}", info.gnss.as_str())),
+            Cell::from(format!("GNSS: {}", satellite.gnss().as_str())),
             Cell::from(upper),
         ]),
         Row::new([
-            Cell::from(format!("SVID: {:02}", info.svid)),
+            Cell::from(format!("SVID: {:02}", satellite.svid())),
             Cell::from(lower),
         ]),
     ];
@@ -347,103 +291,113 @@ pub fn render_satellite_info(area: Rect, buf: &mut Buffer, style: Style, info: S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gnss::{GnssSignal, GpsSignal};
+    use crate::frames::Lla;
+    use crate::gnss::Gnss;
 
-    fn sv() -> SvData {
-        SvData::new(Gnss::Gps, 2)
+    fn geodetic_satellite(latitude: f64, longitude: f64) -> Satellite {
+        Satellite::from_geodetic(Gnss::Gps, 2, SatelliteState::Used, latitude, longitude)
+    }
+
+    fn render_satellite_info_to_string(satellite: &Satellite) -> String {
+        let area = Rect::new(0, 0, 80, 5);
+        let mut buffer = Buffer::empty(area);
+        render_satellite_info(area, &mut buffer, Style::default(), satellite);
+
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
-    fn satellite_state_is_visible_without_tracked_signals() {
-        assert_eq!(SatelliteState::from(&sv()), SatelliteState::Visible);
+    fn constructors_store_the_requested_position() {
+        let topocentric =
+            Satellite::from_topocentric(Gnss::Gps, 2, SatelliteState::Tracked, 45.0, 120.0);
+        assert_eq!(topocentric.state(), SatelliteState::Tracked);
+        assert_eq!(
+            topocentric.position(),
+            SatellitePosition::Topocentric {
+                elevation: 45.0,
+                azimuth: 120.0,
+            }
+        );
+
+        let geodetic =
+            Satellite::from_geodetic(Gnss::Galileo, 5, SatelliteState::Visible, 53.0, -150.0);
+        assert_eq!(geodetic.gnss(), Gnss::Galileo);
+        assert_eq!(geodetic.state(), SatelliteState::Visible);
+        assert_eq!(
+            geodetic.position(),
+            SatellitePosition::Geodetic {
+                latitude: 53.0,
+                longitude: -150.0,
+            }
+        );
+
+        let ecef = Lla::new(53.0, -150.0, 1_000.0).to_ecef(Ellipsoid::WGS84);
+        let satellite = Satellite::from_ecef(Gnss::Glonass, 7, SatelliteState::Used, ecef);
+        assert_eq!(satellite.svid(), 7);
+        assert_eq!(satellite.state(), SatelliteState::Used);
+        assert_eq!(satellite.position(), SatellitePosition::Ecef(ecef));
     }
 
     #[test]
-    fn satellite_state_is_tracked_when_no_signal_is_used() {
-        let mut sv = sv();
-        sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(false));
+    fn geodetic_satellite_returns_geodetic_position() {
+        let satellite = geodetic_satellite(53.0, -150.0);
 
-        assert_eq!(SatelliteState::from(&sv), SatelliteState::Tracked);
+        assert_eq!(satellite.geodetic(), Some((53.0, -150.0)));
     }
 
     #[test]
-    fn satellite_state_is_used_when_any_signal_is_used() {
-        let mut sv = sv();
-        sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(false));
-        sv.update_signal(GnssSignal::Gps(GpsSignal::L5I), Some(30.0), Some(true));
+    fn ecef_satellite_converts_to_geodetic_position() {
+        let lla = Lla::new(53.0, -150.0, 1_000.0);
+        let satellite = Satellite::from_ecef(
+            Gnss::Gps,
+            2,
+            SatelliteState::Used,
+            lla.to_ecef(Ellipsoid::WGS84),
+        );
+        let (latitude, longitude) = satellite.geodetic().unwrap();
 
-        assert_eq!(SatelliteState::from(&sv), SatelliteState::Used);
+        assert!((latitude - 53.0).abs() < 1e-8);
+        assert!((longitude - -150.0).abs() < 1e-8);
     }
 
     #[test]
-    fn groundtrack_satellite_validates_its_position() {
-        let satellite = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 53.0, -150.0);
-        assert_eq!(satellite.position(), Some((-150.0, 53.0)));
+    fn satellite_info_displays_topocentric_coordinates() {
+        let satellite =
+            Satellite::from_topocentric(Gnss::Gps, 2, SatelliteState::Used, 45.0, 120.0);
+        let rendered = render_satellite_info_to_string(&satellite);
 
-        let invalid = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 91.0, -150.0);
-        assert_eq!(invalid.position(), None);
+        assert!(rendered.contains("GNSS: GPS"));
+        assert!(rendered.contains("SVID: 02"));
+        assert!(rendered.contains("Elevation: 45"));
+        assert!(rendered.contains("Azimuth:   120"));
     }
 
     #[test]
-    fn approximate_satellite_reaches_the_nominal_orbit() {
-        let receiver = Lla::new(0.0, 0.0, 0.0);
-        let mut satellite = sv();
-        satellite.update_geometry(Some(90.0), Some(0.0));
+    fn satellite_info_displays_geodetic_coordinates() {
+        let rendered = render_satellite_info_to_string(&geodetic_satellite(53.0, -150.0));
 
-        let origin = receiver.to_ecef(Ellipsoid::WGS84);
-        let frame = LocalFrame::new(receiver, Ellipsoid::WGS84);
-        let (lla, elevation, azimuth) =
-            approximate_satellite_lla(&satellite, origin, &frame).unwrap();
-        let position = lla.to_ecef(Ellipsoid::WGS84);
-        let radius = (position.x.powi(2) + position.y.powi(2) + position.z.powi(2)).sqrt();
-
-        assert!((radius - Gnss::Gps.nominal_orbit_radius()).abs() < 1.0);
-        assert!(lla.latitude.abs() < 1e-6);
-        assert!(lla.longitude.abs() < 1e-6);
-        assert_eq!(elevation, 90.0);
-        assert_eq!(azimuth, 0.0);
+        assert!(rendered.contains("Latitude: 53.00"));
+        assert!(rendered.contains("Longitude: -150.00"));
     }
 
     #[test]
-    fn approximate_satellite_above_the_northern_horizon_moves_north() {
-        let receiver = Lla::new(0.0, 0.0, 0.0);
-        let mut satellite = sv();
-        satellite.update_geometry(Some(0.0), Some(0.0));
+    fn satellite_info_converts_ecef_coordinates() {
+        let satellite = Satellite::from_ecef(
+            Gnss::Gps,
+            2,
+            SatelliteState::Used,
+            Lla::new(53.0, -150.0, 0.0).to_ecef(Ellipsoid::WGS84),
+        );
+        let rendered = render_satellite_info_to_string(&satellite);
 
-        let origin = receiver.to_ecef(Ellipsoid::WGS84);
-        let frame = LocalFrame::new(receiver, Ellipsoid::WGS84);
-        let (lla, _, _) = approximate_satellite_lla(&satellite, origin, &frame).unwrap();
-
-        assert!(lla.latitude > 0.0);
-        assert!(lla.longitude.abs() < 1e-6);
-    }
-
-    #[test]
-    fn approximate_satellites_skip_missing_or_invalid_geometry() {
-        let receiver = Lla::new(0.0, 0.0, 0.0);
-        let mut horizontal = sv();
-        horizontal.update_geometry(Some(0.0), Some(0.0));
-        let mut below_horizon = sv();
-        below_horizon.update_geometry(Some(-1.0), Some(0.0));
-
-        let satellites = approximate_satellites(&[sv(), below_horizon, horizontal], receiver);
-
-        assert_eq!(satellites.len(), 1);
-        assert!(satellites[0].latitude > 0.0);
-    }
-
-    #[test]
-    fn approximate_satellites_use_constellation_orbits() {
-        let receiver = Lla::new(0.0, 0.0, 0.0);
-        let origin = receiver.to_ecef(Ellipsoid::WGS84);
-        let frame = LocalFrame::new(receiver, Ellipsoid::WGS84);
-        let mut gps = sv();
-        gps.update_geometry(Some(45.0), Some(0.0));
-        let mut glonass = SvData::new(Gnss::Glonass, 2);
-        glonass.update_geometry(Some(45.0), Some(0.0));
-        let (gps_lla, _, _) = approximate_satellite_lla(&gps, origin, &frame).unwrap();
-        let (glonass_lla, _, _) = approximate_satellite_lla(&glonass, origin, &frame).unwrap();
-
-        assert_ne!(gps_lla, glonass_lla);
+        assert!(rendered.contains("Latitude: 53.00"));
+        assert!(rendered.contains("Longitude: -150.00"));
     }
 }

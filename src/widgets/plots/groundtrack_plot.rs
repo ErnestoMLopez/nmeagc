@@ -9,8 +9,7 @@ use ratatui::widgets::{Block, BlockExt, Widget};
 use strum::IntoEnumIterator;
 
 use super::satellite::{
-    GroundtrackSatellite, PlotableSatellite, SatelliteInfo, SatelliteState, render_satellite_info,
-    render_satellite_legend,
+    PlotableSatellite, Satellite, SatelliteState, render_satellite_info, render_satellite_legend,
 };
 use super::{MAX_SERIES_SAMPLES, PlotBounds, SeriesData};
 use crate::gnss::history::NavigationHistoryIter;
@@ -18,7 +17,7 @@ use crate::widgets::plots::SolutionStatus;
 
 pub struct GroundtrackPlot<'a> {
     data: GroundtrackPlotData,
-    satellites: Vec<GroundtrackSatellite>,
+    satellites: Vec<Satellite>,
     block: Option<Block<'a>>,
     style: Style,
     mouse_position: Option<(u16, u16)>,
@@ -44,7 +43,7 @@ impl<'a> GroundtrackPlot<'a> {
 
     /// Sets the resolved satellites to overlay on the map.
     #[must_use = "method moves the value of self and returns the modified value"]
-    pub fn with_satellites(mut self, satellites: Vec<GroundtrackSatellite>) -> Self {
+    pub fn with_satellites(mut self, satellites: Vec<Satellite>) -> Self {
         self.satellites = satellites;
         self
     }
@@ -88,19 +87,7 @@ impl<'a> Widget for GroundtrackPlot<'a> {
         let last_position = self.data.last_position;
         let track = &self.data.track;
         let background_color = self.style.bg.unwrap_or(Color::Reset);
-        let svs: Vec<_> = self
-            .satellites
-            .iter()
-            .filter_map(|satellite| {
-                let (x, y) = satellite.position()?;
-                Some(PlotableSatellite::new(
-                    Color::from(satellite.gnss()),
-                    x,
-                    y,
-                    satellite.state(),
-                ))
-            })
-            .collect();
+        let satellites = self.plotable_satellites();
 
         let canvas = Canvas::default()
             .background_color(background_color)
@@ -115,16 +102,15 @@ impl<'a> Widget for GroundtrackPlot<'a> {
                 ctx.layer();
                 Self::draw_groundtrack(ctx, track);
                 ctx.layer();
-                Self::draw_satellites(ctx, &svs);
+                Self::draw_satellites(ctx, &satellites);
                 ctx.layer();
                 Self::draw_last_position(ctx, last_position);
             });
 
         canvas.render(plot_area, buf);
 
-        if let Some(satellite) = self.detect_hovered_satellite(&svs, plot_area) {
-            let info = SatelliteInfo::from(satellite);
-            render_satellite_info(info_area, buf, self.style, info);
+        if let Some(satellite) = self.detect_hovered_satellite(&satellites, plot_area) {
+            render_satellite_info(info_area, buf, self.style, satellite);
         } else {
             render_satellite_legend(info_area, buf, self.style);
         }
@@ -175,15 +161,31 @@ impl<'a> GroundtrackPlot<'a> {
         }
     }
 
-    fn draw_satellites(ctx: &mut Context, satellites: &[PlotableSatellite]) {
+    fn plotable_satellites(&self) -> Vec<PlotableSatellite<'_>> {
+        self.satellites
+            .iter()
+            .filter_map(|satellite| {
+                let (latitude, longitude) = satellite.geodetic()?;
+                let valid = latitude.is_finite()
+                    && longitude.is_finite()
+                    && (-90.0..=90.0).contains(&latitude)
+                    && (-180.0..=180.0).contains(&longitude);
+
+                let (x, y) = valid.then_some((longitude, latitude))?;
+
+                Some(PlotableSatellite::new(satellite, x, y))
+            })
+            .collect()
+    }
+
+    fn draw_satellites(ctx: &mut Context, satellites: &[PlotableSatellite<'_>]) {
         for state in SatelliteState::iter() {
             ctx.marker(state.marker());
 
-            for satellite in satellites
-                .iter()
-                .filter(|satellite| satellite.state == state)
-            {
-                ctx.draw(satellite);
+            for satellite in satellites {
+                if satellite.state() == state {
+                    ctx.draw(satellite);
+                }
             }
         }
     }
@@ -195,11 +197,11 @@ impl<'a> GroundtrackPlot<'a> {
         (plot_area, info_area)
     }
 
-    fn detect_hovered_satellite(
+    fn detect_hovered_satellite<'s>(
         &self,
-        satellites: &[PlotableSatellite],
+        satellites: &[PlotableSatellite<'s>],
         plot_area: Rect,
-    ) -> Option<&GroundtrackSatellite> {
+    ) -> Option<&'s Satellite> {
         let mouse = Position::from(self.mouse_position?);
         if !plot_area.contains(mouse) {
             return None;
@@ -218,15 +220,14 @@ impl<'a> GroundtrackPlot<'a> {
 
         satellites
             .iter()
-            .enumerate()
-            .filter_map(|(index, satellite)| {
+            .filter_map(|satellite| {
                 let screen_x = (satellite.x - bounds.x_min) / width * f64::from(plot_area.width);
                 let screen_y = (bounds.y_max - satellite.y) / height * f64::from(plot_area.height);
                 let distance = (screen_x - mouse_x).hypot(screen_y - mouse_y);
-                (distance <= threshold).then_some((index, distance))
+                (distance <= threshold).then_some((satellite, distance))
             })
             .min_by(|(_, left), (_, right)| left.total_cmp(right))
-            .and_then(|(index, _)| self.satellites.get(index))
+            .map(|(satellite, _)| satellite.satellite())
     }
 }
 
@@ -420,12 +421,35 @@ mod tests {
     }
 
     #[test]
+    fn satellites_with_invalid_geodetic_positions_are_skipped() {
+        use crate::gnss::Gnss;
+        use crate::widgets::plots::satellite::{Satellite, SatelliteState};
+
+        let plot = groundtrack_plot(&[]).with_satellites(vec![
+            Satellite::from_geodetic(Gnss::Gps, 1, SatelliteState::Visible, 91.0, 0.0),
+            Satellite::from_geodetic(Gnss::Gps, 2, SatelliteState::Visible, 0.0, 181.0),
+            Satellite::from_geodetic(Gnss::Gps, 3, SatelliteState::Visible, f64::NAN, 0.0),
+            Satellite::from_geodetic(Gnss::Gps, 4, SatelliteState::Visible, 0.0, f64::INFINITY),
+        ]);
+
+        assert!(plot.plotable_satellites().is_empty());
+    }
+
+    #[test]
     fn satellites_are_overlaid_and_show_info_on_hover() {
         use crate::gnss::Gnss;
-        use crate::widgets::plots::satellite::{GroundtrackSatellite, SatelliteState};
+        use crate::widgets::plots::satellite::{Satellite, SatellitePosition, SatelliteState};
 
         let samples = [sample(0.0, 0.0, 0.0, SolutionType::Sps3D)];
-        let satellite = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 0.0, 0.0);
+        let satellite = Satellite::new(
+            Gnss::Gps,
+            2,
+            SatelliteState::Used,
+            SatellitePosition::Geodetic {
+                latitude: 0.0,
+                longitude: 0.0,
+            },
+        );
         let rendered = render_to_string(
             groundtrack_plot(&samples).with_satellites(vec![satellite]),
             80,
@@ -434,7 +458,15 @@ mod tests {
         assert!(rendered.contains("Visible"));
         assert!(rendered.contains("Used"));
 
-        let satellite = GroundtrackSatellite::new(Gnss::Gps, 2, SatelliteState::Used, 0.0, 0.0);
+        let satellite = Satellite::new(
+            Gnss::Gps,
+            2,
+            SatelliteState::Used,
+            SatellitePosition::Geodetic {
+                latitude: 0.0,
+                longitude: 0.0,
+            },
+        );
         let rendered = render_to_string(
             groundtrack_plot(&samples)
                 .with_satellites(vec![satellite])
@@ -450,38 +482,30 @@ mod tests {
     #[test]
     fn hover_detection_uses_map_bounds() {
         use crate::gnss::Gnss;
-        use crate::widgets::plots::satellite::{GroundtrackSatellite, SatelliteState};
+        use crate::widgets::plots::satellite::{Satellite, SatellitePosition, SatelliteState};
 
         let samples = [sample(0.0, 0.0, 0.0, SolutionType::Sps3D)];
-        let satellites = vec![GroundtrackSatellite::new(
+        let satellites = vec![Satellite::new(
             Gnss::Gps,
             2,
             SatelliteState::Used,
-            0.0,
-            0.0,
+            SatellitePosition::Geodetic {
+                latitude: 0.0,
+                longitude: 0.0,
+            },
         )];
         let mut plot = groundtrack_plot(&samples).with_satellites(satellites);
         plot.mouse_position = Some((40, 10));
 
         let plot_area = Rect::new(0, 0, 80, 21);
-        let plotable: Vec<_> = plot
-            .satellites
-            .iter()
-            .filter_map(|satellite| {
-                let (x, y) = satellite.position()?;
-                Some(PlotableSatellite::new(
-                    Color::from(satellite.gnss()),
-                    x,
-                    y,
-                    satellite.state(),
-                ))
-            })
-            .collect();
-
-        let hovered = plot.detect_hovered_satellite(&plotable, plot_area);
-        assert_eq!(hovered.map(|satellite| satellite.svid()), Some(2));
+        {
+            let plotable = plot.plotable_satellites();
+            let hovered = plot.detect_hovered_satellite(&plotable, plot_area);
+            assert_eq!(hovered.map(|satellite| satellite.svid()), Some(2));
+        }
 
         plot.mouse_position = Some((0, 0));
+        let plotable = plot.plotable_satellites();
         assert!(
             plot.detect_hovered_satellite(&plotable, plot_area)
                 .is_none()

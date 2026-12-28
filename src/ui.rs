@@ -8,14 +8,15 @@ use strum::IntoEnumIterator;
 
 use crate::app::{App, AppTab};
 use crate::frames::Lla;
+use crate::gnss::SvData;
 use crate::nmea::{RawNmeaLog, RawNmeaStatus};
 use crate::setup::{SetupStep, SourceKind};
 use crate::theme::THEME;
 use crate::widgets::plots::groundtrack_plot::GroundtrackPlot;
 use crate::widgets::plots::position_plot::PositionPlot;
-use crate::widgets::plots::satellite::approximate_satellites;
+use crate::widgets::plots::satellite::{Satellite, SatelliteState};
 use crate::widgets::plots::scatter_plot::{Colormap, ScatterPlot};
-use crate::widgets::plots::skyplot::{Skyplot, SkyplotSatellite};
+use crate::widgets::plots::skyplot::Skyplot;
 use crate::widgets::signals_monitor::{SignalInfo, SignalsMonitor};
 
 impl App {
@@ -166,18 +167,14 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
 
     let block = Block::bordered().title("Navigation").style(THEME.borders);
     let groundtrack_history = app.nav_history.recent(GroundtrackPlot::TIME_SPAN);
-    let satellites = groundtrack_history
-        .clone()
-        .next_back()
-        .map(|entry| {
-            let receiver = Lla::new(
-                entry.latitude(),
-                entry.longitude(),
-                entry.altitude().unwrap_or(0.0),
-            );
-            approximate_satellites(&app.sv_data, receiver)
-        })
-        .unwrap_or_default();
+    let receiver = groundtrack_history.clone().next_back().map(|entry| {
+        Lla::new(
+            entry.latitude(),
+            entry.longitude(),
+            entry.altitude().unwrap_or(0.0),
+        )
+    });
+    let satellites = Satellite::geodetic_from_sv_data(&app.sv_data, receiver);
     let groundtrack_state = &app.widgets.groundtrack_plot_state;
     let groundtrack = GroundtrackPlot::from_history(groundtrack_history, groundtrack_state)
         .block(Block::bordered().title("Groundtrack").style(THEME.borders))
@@ -296,6 +293,55 @@ fn render_setup_file(app: &mut App, frame: &mut Frame, area: Rect) {
     frame.render_widget(&app.setup.config_file, options_area);
 }
 
+impl From<&SvData> for SatelliteState {
+    fn from(sv: &SvData) -> Self {
+        if sv.signals().iter().any(|signal| signal.is_used) {
+            Self::Used
+        } else if !sv.signals().is_empty() {
+            Self::Tracked
+        } else {
+            Self::Visible
+        }
+    }
+}
+
+impl Satellite {
+    /// Builds topocentric satellites for the skyplot from the geometry exposed by `SvData`.
+    pub fn topocentric_from_sv_data(sv_data: &[SvData]) -> Vec<Self> {
+        sv_data
+            .iter()
+            .filter_map(|sv| {
+                let aer = sv.topocentric_position()?;
+
+                Some(Self::from_topocentric(
+                    sv.gnss,
+                    sv.svid,
+                    SatelliteState::from(sv),
+                    aer.elevation,
+                    aer.azimuth,
+                ))
+            })
+            .collect()
+    }
+
+    /// Resolves geodetic satellites for the groundtrack from `SvData`.
+    pub fn geodetic_from_sv_data(sv_data: &[SvData], receiver: Option<Lla>) -> Vec<Self> {
+        sv_data
+            .iter()
+            .filter_map(|sv| {
+                let lla = sv.geodetic_position(receiver)?;
+                Some(Self::from_geodetic(
+                    sv.gnss,
+                    sv.svid,
+                    SatelliteState::from(sv),
+                    lla.latitude,
+                    lla.longitude,
+                ))
+            })
+            .collect()
+    }
+}
+
 impl<'a> From<&RawNmeaLog> for Line<'a> {
     fn from(log: &RawNmeaLog) -> Self {
         let sentence = log.sentence.clone();
@@ -310,13 +356,7 @@ impl<'a> From<&RawNmeaLog> for Line<'a> {
 
 impl<'a> From<&App> for Skyplot<'a> {
     fn from(app: &App) -> Self {
-        let satellites = app
-            .sv_data
-            .iter()
-            .filter_map(|sv| SkyplotSatellite::try_from(sv).ok())
-            .collect::<Vec<_>>();
-
-        Skyplot::new(satellites)
+        Skyplot::new(Satellite::topocentric_from_sv_data(&app.sv_data))
     }
 }
 
@@ -408,6 +448,123 @@ mod tests {
 
         for text in ["Path*:", "Replay", "Replay speed:", "Finish"] {
             assert!(screen.contains(text), "missing {text} in file setup");
+        }
+    }
+
+    mod satellites {
+        use super::super::*;
+        use crate::gnss::{Gnss, GnssSignal, GpsSignal};
+
+        fn sv() -> SvData {
+            SvData::new(Gnss::Gps, 2)
+        }
+
+        #[test]
+        fn satellite_state_is_visible_without_tracked_signals() {
+            assert_eq!(SatelliteState::from(&sv()), SatelliteState::Visible);
+        }
+
+        #[test]
+        fn satellite_state_is_tracked_when_no_signal_is_used() {
+            let mut sv = sv();
+            sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(false));
+
+            assert_eq!(SatelliteState::from(&sv), SatelliteState::Tracked);
+        }
+
+        #[test]
+        fn satellite_state_is_used_when_any_signal_is_used() {
+            let mut sv = sv();
+            sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(false));
+            sv.update_signal(GnssSignal::Gps(GpsSignal::L5I), Some(30.0), Some(true));
+
+            assert_eq!(SatelliteState::from(&sv), SatelliteState::Used);
+        }
+
+        #[test]
+        fn topocentric_satellites_require_position() {
+            assert!(Satellite::topocentric_from_sv_data(&[sv()]).is_empty());
+        }
+
+        #[test]
+        fn topocentric_satellites_are_built_from_sv_data() {
+            let mut sv = sv();
+            sv.update_geometry(Some(45.0), Some(120.0));
+            sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(true));
+
+            let satellites = Satellite::topocentric_from_sv_data(&[sv]);
+
+            assert_eq!(satellites.len(), 1);
+            let satellite = satellites[0];
+            assert_eq!(satellite.gnss(), Gnss::Gps);
+            assert_eq!(satellite.svid(), 2);
+            assert_eq!(satellite.state(), SatelliteState::Used);
+            assert_eq!(satellite.topocentric(), Some((45.0, 120.0)));
+            assert_eq!(satellite.geodetic(), None);
+        }
+
+        #[test]
+        fn topocentric_satellites_skip_invalid_geometry() {
+            let mut below_horizon = sv();
+            below_horizon.update_geometry(Some(-1.0), Some(0.0));
+            let mut invalid_azimuth = sv();
+            invalid_azimuth.update_geometry(Some(45.0), Some(361.0));
+
+            assert!(
+                Satellite::topocentric_from_sv_data(&[sv(), below_horizon, invalid_azimuth])
+                    .is_empty()
+            );
+        }
+
+        #[test]
+        fn geodetic_satellites_are_built_from_sv_data() {
+            let receiver = Some(Lla::new(0.0, 0.0, 0.0));
+            let mut sv = sv();
+            sv.update_geometry(Some(45.0), Some(0.0));
+            sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(true));
+
+            let satellites = Satellite::geodetic_from_sv_data(&[sv], receiver);
+
+            assert_eq!(satellites.len(), 1);
+            let satellite = satellites[0];
+            assert_eq!(satellite.gnss(), Gnss::Gps);
+            assert_eq!(satellite.svid(), 2);
+            assert_eq!(satellite.state(), SatelliteState::Used);
+            assert_eq!(satellite.topocentric(), None);
+            let (latitude, longitude) = satellite.geodetic().unwrap();
+            assert!(latitude > 0.0);
+            assert!(longitude.abs() < 1e-6);
+        }
+
+        #[test]
+        fn geodetic_satellites_skip_missing_or_invalid_geometry() {
+            let receiver = Some(Lla::new(0.0, 0.0, 0.0));
+            let mut horizontal = sv();
+            horizontal.update_geometry(Some(0.0), Some(0.0));
+            let mut below_horizon = sv();
+            below_horizon.update_geometry(Some(-1.0), Some(0.0));
+            let mut used = horizontal.clone();
+            used.update_signal(GnssSignal::Gps(GpsSignal::L1CA), Some(45.0), Some(true));
+
+            let satellites =
+                Satellite::geodetic_from_sv_data(&[sv(), below_horizon, used], receiver);
+
+            assert_eq!(satellites.len(), 1);
+            assert_eq!(satellites[0].state(), SatelliteState::Used);
+            assert_eq!(satellites[0].topocentric(), None);
+            assert!(satellites[0].geodetic().unwrap().0 > 0.0);
+        }
+
+        #[test]
+        fn geodetic_satellites_require_a_valid_receiver_for_approximation() {
+            let mut satellite = sv();
+            satellite.update_geometry(Some(45.0), Some(0.0));
+
+            assert!(Satellite::geodetic_from_sv_data(&[satellite.clone()], None).is_empty());
+            assert!(
+                Satellite::geodetic_from_sv_data(&[satellite], Some(Lla::new(f64::NAN, 0.0, 0.0)),)
+                    .is_empty()
+            );
         }
     }
 }

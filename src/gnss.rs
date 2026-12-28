@@ -1,7 +1,9 @@
 use chrono::{DateTime, NaiveTime, Utc};
 use strum::{EnumIter, IntoStaticStr};
 
-use crate::frames::{GeodeticPosition, Height, Latitude, Longitude};
+use crate::frames::{
+    Aer, Ecef, Ellipsoid, GeodeticPosition, Height, Latitude, Lla, LocalFrame, Longitude,
+};
 
 pub mod history;
 
@@ -250,6 +252,83 @@ impl SvData {
         &self.signals
     }
 
+    /// Returns the satellite's ECEF position, if available.
+    ///
+    /// Currently, [`SvData`] does not have fields to store the ECEF position, so this method always returns None
+    pub fn ecef_position(&self) -> Option<Ecef> {
+        None
+    }
+
+    /// Returns the observed topocentric position with unit range when both angles are valid.
+    ///
+    /// Currently, [`SvData`] does not contain slant range, so `Aer::range` is normalized to `1.0` and
+    /// represents direction only.
+    pub fn topocentric_position(&self) -> Option<Aer> {
+        let elevation = f64::from(self.elevation?);
+        let azimuth = f64::from(self.azimuth?);
+        let valid = elevation.is_finite()
+            && azimuth.is_finite()
+            && (0.0..=90.0).contains(&elevation)
+            && (0.0..=360.0).contains(&azimuth);
+
+        valid.then(|| Aer::new(azimuth, elevation, 1.0))
+    }
+
+    /// Resolves a geodetic position from this satellite's geometry.
+    ///
+    /// Exact geodetic or ECEF geometry is used when available. If only topocentric geometry is
+    /// present, a receiver position is required to approximate the satellite on its nominal
+    /// constellation orbit sphere.
+    pub fn geodetic_position(&self, receiver: Option<Lla>) -> Option<Lla> {
+        // `SvData` currently exposes only topocentric geometry. Exact geodetic or ECEF geometry
+        // should be preferred here before falling back to receiver-based approximation.
+        self.approximate_geodetic_position(receiver?)
+    }
+
+    /// Intersects the satellite line of sight with its nominal orbit sphere.
+    fn approximate_geodetic_position(&self, receiver: Lla) -> Option<Lla> {
+        if !receiver.latitude.is_finite()
+            || !receiver.longitude.is_finite()
+            || !receiver.height.is_finite()
+        {
+            return None;
+        }
+
+        let aer = self.topocentric_position()?;
+        let origin = receiver.to_ecef(Ellipsoid::WGS84);
+        let frame = LocalFrame::new(receiver, Ellipsoid::WGS84);
+        let enu = aer.to_enu();
+        let anchor = frame.enu_to_ecef(enu);
+        let los = Ecef::new(
+            anchor.x - origin.x,
+            anchor.y - origin.y,
+            anchor.z - origin.z,
+        );
+
+        let orbit_radius = self.gnss.nominal_orbit_radius();
+        let along = origin.x * los.x + origin.y * los.y + origin.z * los.z;
+        let offset = origin.x.powi(2) + origin.y.powi(2) + origin.z.powi(2) - orbit_radius.powi(2);
+        let discriminant = along.mul_add(along, -offset);
+
+        if !discriminant.is_finite() || discriminant < 0.0 {
+            return None;
+        }
+
+        let distance = -along + discriminant.sqrt();
+        if !distance.is_finite() || distance <= 0.0 {
+            return None;
+        }
+
+        let satellite = Ecef::new(
+            origin.x + distance * los.x,
+            origin.y + distance * los.y,
+            origin.z + distance * los.z,
+        );
+        let lla = satellite.to_lla(Ellipsoid::WGS84);
+
+        (lla.latitude.is_finite() && lla.longitude.is_finite()).then_some(lla)
+    }
+
     /// Updates a signal observation, adding the signal if it is not tracked yet.
     ///
     /// Fields that are `None` keep their current value. A signal can only be added when a C/N0
@@ -452,5 +531,102 @@ mod tests {
         sv.update_signal(GnssSignal::Gps(GpsSignal::L1CA), None, Some(true));
 
         assert!(sv.signals().is_empty());
+    }
+
+    #[test]
+    fn topocentric_position_returns_unit_range_direction() {
+        let mut sv = SvData::new(Gnss::Gps, 2);
+        sv.update_geometry(Some(45.0), Some(120.0));
+
+        assert_eq!(sv.topocentric_position(), Some(Aer::new(120.0, 45.0, 1.0)));
+    }
+
+    #[test]
+    fn topocentric_position_requires_valid_angles() {
+        for geometry in [
+            (None, None),
+            (Some(45.0), None),
+            (None, Some(120.0)),
+            (Some(-1.0), Some(0.0)),
+            (Some(91.0), Some(0.0)),
+            (Some(45.0), Some(361.0)),
+            (Some(f32::NAN), Some(0.0)),
+            (Some(45.0), Some(f32::INFINITY)),
+        ] {
+            let mut sv = SvData::new(Gnss::Gps, 2);
+            sv.update_geometry(geometry.0, geometry.1);
+
+            assert_eq!(sv.topocentric_position(), None);
+        }
+    }
+
+    #[test]
+    fn geodetic_position_skips_missing_or_invalid_geometry() {
+        let receiver = Some(Lla::new(0.0, 0.0, 0.0));
+        let mut below_horizon = SvData::new(Gnss::Gps, 2);
+        below_horizon.update_geometry(Some(-1.0), Some(0.0));
+        let mut invalid_azimuth = SvData::new(Gnss::Gps, 2);
+        invalid_azimuth.update_geometry(Some(45.0), Some(361.0));
+
+        for sv in [SvData::new(Gnss::Gps, 2), below_horizon, invalid_azimuth] {
+            assert_eq!(sv.geodetic_position(receiver), None);
+        }
+    }
+
+    #[test]
+    fn approximate_satellite_reaches_the_nominal_orbit() {
+        let receiver = Lla::new(0.0, 0.0, 0.0);
+        let mut satellite = SvData::new(Gnss::Gps, 2);
+        satellite.update_geometry(Some(90.0), Some(0.0));
+
+        let lla = satellite.geodetic_position(Some(receiver)).unwrap();
+        let position = lla.to_ecef(Ellipsoid::WGS84);
+        let radius = (position.x.powi(2) + position.y.powi(2) + position.z.powi(2)).sqrt();
+
+        assert!((radius - Gnss::Gps.nominal_orbit_radius()).abs() < 1.0);
+        assert!(lla.latitude.abs() < 1e-6);
+        assert!(lla.longitude.abs() < 1e-6);
+    }
+
+    #[test]
+    fn approximate_satellite_above_the_northern_horizon_moves_north() {
+        let receiver = Lla::new(0.0, 0.0, 0.0);
+        let mut satellite = SvData::new(Gnss::Gps, 2);
+        satellite.update_geometry(Some(0.0), Some(0.0));
+
+        let lla = satellite.geodetic_position(Some(receiver)).unwrap();
+
+        assert!(lla.latitude > 0.0);
+        assert!(lla.longitude.abs() < 1e-6);
+    }
+
+    #[test]
+    fn geodetic_position_requires_a_valid_receiver_for_approximation() {
+        let mut satellite = SvData::new(Gnss::Gps, 2);
+        satellite.update_geometry(Some(45.0), Some(0.0));
+
+        assert_eq!(satellite.geodetic_position(None), None);
+        assert_eq!(
+            satellite.geodetic_position(Some(Lla::new(f64::NAN, 0.0, 0.0))),
+            None
+        );
+        assert_eq!(
+            satellite.geodetic_position(Some(Lla::new(0.0, f64::INFINITY, 0.0))),
+            None
+        );
+    }
+
+    #[test]
+    fn geodetic_position_uses_constellation_orbits() {
+        let receiver = Some(Lla::new(0.0, 0.0, 0.0));
+        let mut gps = SvData::new(Gnss::Gps, 2);
+        gps.update_geometry(Some(45.0), Some(0.0));
+        let mut glonass = SvData::new(Gnss::Glonass, 2);
+        glonass.update_geometry(Some(45.0), Some(0.0));
+
+        let gps_position = gps.geodetic_position(receiver).unwrap();
+        let glonass_position = glonass.geodetic_position(receiver).unwrap();
+
+        assert_ne!(gps_position, glonass_position);
     }
 }

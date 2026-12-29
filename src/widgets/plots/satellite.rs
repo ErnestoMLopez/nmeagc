@@ -1,11 +1,7 @@
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Color;
 use ratatui::symbols::Marker;
-use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::canvas::{Painter, Shape};
-use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, Widget};
-use strum::{EnumIter, IntoEnumIterator};
+use strum::EnumIter;
 
 use crate::frames::{Ecef, Ellipsoid};
 use crate::gnss::Gnss;
@@ -61,7 +57,9 @@ impl From<Gnss> for Color {
 /// A projected satellite marker ready for canvas rendering.
 pub(super) struct PlotableSatellite<'a> {
     satellite: &'a Satellite,
+    /// Canvas X coordinate
     pub(super) x: f64,
+    /// Canvas Y coordinate
     pub(super) y: f64,
 }
 
@@ -74,6 +72,7 @@ impl<'a> PlotableSatellite<'a> {
         self.satellite.state()
     }
 
+    #[cfg(test)]
     pub(super) const fn satellite(&self) -> &'a Satellite {
         self.satellite
     }
@@ -214,80 +213,6 @@ impl Satellite {
     }
 }
 
-/// Renders the shared constellation and satellite-state legend.
-pub fn render_satellite_legend(area: Rect, buf: &mut Buffer, style: Style) {
-    let states = Line::from_iter(
-        SatelliteState::iter()
-            .enumerate()
-            .flat_map(|(index, state)| {
-                let separator = (index > 0).then_some(Span::raw("    "));
-                let symbol = Span::styled(state.glyph(), style);
-                let label = Span::styled(format!(" {}", state.label()), style);
-
-                [separator, Some(symbol), Some(label)].into_iter().flatten()
-            }),
-    )
-    .centered();
-
-    let constellations = Line::from_iter(Gnss::iter().enumerate().flat_map(|(index, gnss)| {
-        let separator = (index > 0).then_some(Span::raw("    "));
-        let symbol = Span::styled("■", style.fg(Color::from(gnss)));
-        let label = Span::styled(format!(" {}", gnss.as_code_str()), style);
-
-        [separator, Some(symbol), Some(label)].into_iter().flatten()
-    }))
-    .centered();
-
-    let legend = Paragraph::new(Text::from(vec![constellations, states]))
-        .block(
-            Block::new()
-                .border_type(BorderType::LightDoubleDashed)
-                .borders(Borders::TOP),
-        )
-        .style(style);
-
-    legend.render(area, buf);
-}
-
-/// Renders the shared satellite hover information table.
-pub fn render_satellite_info(area: Rect, buf: &mut Buffer, style: Style, satellite: &Satellite) {
-    let (upper, lower) = if let Some((elevation, azimuth)) = satellite.topocentric() {
-        (
-            format!("Elevation: {elevation}º"),
-            format!("Azimuth:   {azimuth}º"),
-        )
-    } else if let Some((latitude, longitude)) = satellite.geodetic() {
-        (
-            format!("Latitude: {latitude:.2}º"),
-            format!("Longitude: {longitude:.2}º"),
-        )
-    } else {
-        ("Elevation: -".to_string(), "Azimuth:   -".to_string())
-    };
-
-    let rows = [
-        Row::new([
-            Cell::from(format!("GNSS: {}", satellite.gnss().as_str())),
-            Cell::from(upper),
-        ]),
-        Row::new([
-            Cell::from(format!("SVID: {:02}", satellite.svid())),
-            Cell::from(lower),
-        ]),
-    ];
-    let widths = [Constraint::Percentage(40), Constraint::Percentage(60)];
-    let table = Table::new(rows, widths)
-        .block(
-            Block::new()
-                .border_type(BorderType::LightDoubleDashed)
-                .borders(Borders::TOP),
-        )
-        .column_spacing(1)
-        .style(style);
-
-    Widget::render(table, area, buf);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,21 +221,6 @@ mod tests {
 
     fn geodetic_satellite(latitude: f64, longitude: f64) -> Satellite {
         Satellite::from_geodetic(Gnss::Gps, 2, SatelliteState::Used, latitude, longitude)
-    }
-
-    fn render_satellite_info_to_string(satellite: &Satellite) -> String {
-        let area = Rect::new(0, 0, 80, 5);
-        let mut buffer = Buffer::empty(area);
-        render_satellite_info(area, &mut buffer, Style::default(), satellite);
-
-        (0..buffer.area.height)
-            .map(|y| {
-                (0..buffer.area.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     #[test]
@@ -365,39 +275,5 @@ mod tests {
 
         assert!((latitude - 53.0).abs() < 1e-8);
         assert!((longitude - -150.0).abs() < 1e-8);
-    }
-
-    #[test]
-    fn satellite_info_displays_topocentric_coordinates() {
-        let satellite =
-            Satellite::from_topocentric(Gnss::Gps, 2, SatelliteState::Used, 45.0, 120.0);
-        let rendered = render_satellite_info_to_string(&satellite);
-
-        assert!(rendered.contains("GNSS: GPS"));
-        assert!(rendered.contains("SVID: 02"));
-        assert!(rendered.contains("Elevation: 45"));
-        assert!(rendered.contains("Azimuth:   120"));
-    }
-
-    #[test]
-    fn satellite_info_displays_geodetic_coordinates() {
-        let rendered = render_satellite_info_to_string(&geodetic_satellite(53.0, -150.0));
-
-        assert!(rendered.contains("Latitude: 53.00"));
-        assert!(rendered.contains("Longitude: -150.00"));
-    }
-
-    #[test]
-    fn satellite_info_converts_ecef_coordinates() {
-        let satellite = Satellite::from_ecef(
-            Gnss::Gps,
-            2,
-            SatelliteState::Used,
-            Lla::new(53.0, -150.0, 0.0).to_ecef(Ellipsoid::WGS84),
-        );
-        let rendered = render_satellite_info_to_string(&satellite);
-
-        assert!(rendered.contains("Latitude: 53.00"));
-        assert!(rendered.contains("Longitude: -150.00"));
     }
 }

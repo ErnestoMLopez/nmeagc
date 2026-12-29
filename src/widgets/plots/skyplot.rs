@@ -1,14 +1,17 @@
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::canvas::{Canvas, Circle, Context, Line as CanvasLine};
-use ratatui::widgets::{Block, BlockExt, Paragraph, Widget, Wrap};
+use ratatui::widgets::{
+    Block, BlockExt, BorderType, Borders, Cell, Paragraph, Row, Table, Widget, Wrap,
+};
 use strum::IntoEnumIterator;
 
-use super::satellite::{
-    PlotableSatellite, Satellite, SatelliteState, render_satellite_info, render_satellite_legend,
-};
+use super::satellite::{PlotableSatellite, Satellite, SatelliteState};
+use crate::gnss::Gnss;
+use crate::widgets::hover::{HoverCandidate, Hoverable};
 
 pub struct Skyplot<'a> {
     satellites: Vec<Satellite>,
@@ -45,47 +48,10 @@ impl<'a> Skyplot<'a> {
         self.mouse_position = mouse_position;
         self
     }
+}
 
-    fn plotable_satellites(&self) -> Vec<PlotableSatellite<'_>> {
-        self.satellites
-            .iter()
-            .filter_map(|satellite| {
-                let (elevation, azimuth) = satellite.topocentric()?;
-                let valid = elevation.is_finite()
-                    && azimuth.is_finite()
-                    && (0.0..=90.0).contains(&elevation)
-                    && (0.0..=360.0).contains(&azimuth);
-
-                let (elevation, azimuth) = valid.then_some((elevation, azimuth))?;
-                let elevation_rad = elevation.to_radians();
-                let azimuth_rad = azimuth.to_radians();
-                let radius = 1.0 - (elevation_rad / std::f64::consts::FRAC_PI_2);
-                let x = radius * azimuth_rad.sin();
-                let y = radius * azimuth_rad.cos();
-
-                Some(PlotableSatellite::new(satellite, x, y))
-            })
-            .collect()
-    }
-
-    fn detect_hovered_satellite<'s>(
-        &self,
-        satellites: &[PlotableSatellite<'s>],
-        plot_area: Rect,
-    ) -> Option<&'s Satellite> {
-        let ((mouse_x, mouse_y), threshold) = self.get_mouse_position_and_radius(plot_area)?;
-
-        satellites
-            .iter()
-            .map(|sv| {
-                let distance = (sv.x - mouse_x).hypot(sv.y - mouse_y);
-                (sv, distance)
-            })
-            .filter(|(_, distance)| *distance <= threshold)
-            .min_by(|(_, left), (_, right)| left.total_cmp(right))
-            .map(|(sv, _)| sv.satellite())
-    }
-
+impl<'a> Skyplot<'a> {
+    /// Draws the elevation rings and cardinal labels in canvas coordinates.
     fn draw_grid(ctx: &mut Context) {
         for radius in [1.0, 0.67, 0.33] {
             ctx.draw(&Circle::new(0.0, 0.0, radius, Color::DarkGray));
@@ -101,6 +67,7 @@ impl<'a> Skyplot<'a> {
         ctx.print(0.3, -0.01, "60º".green());
     }
 
+    /// Draws satellites grouped by state so marker glyphs match their state.
     fn draw_satellites(ctx: &mut Context, satellites: &[PlotableSatellite<'_>]) {
         for state in SatelliteState::iter() {
             ctx.marker(state.marker());
@@ -113,6 +80,113 @@ impl<'a> Skyplot<'a> {
         }
     }
 
+    /// Projects valid topocentric satellites into normalized canvas coordinates.
+    fn plotable_satellites(&self) -> Vec<PlotableSatellite<'_>> {
+        self.satellites
+            .iter()
+            .filter_map(|satellite| {
+                let (x, y) = Self::project_satellite(satellite)?;
+                Some(PlotableSatellite::new(satellite, x, y))
+            })
+            .collect()
+    }
+
+    /// Returns normalized canvas coordinates in `[-1, 1]` from topocentric angles of elevation and
+    /// azimuth (°), where X/Y point east/north, and radius grows toward the horizon.
+    fn project_satellite(satellite: &Satellite) -> Option<(f64, f64)> {
+        let (elevation, azimuth) = satellite.topocentric()?;
+        let valid = elevation.is_finite()
+            && azimuth.is_finite()
+            && (0.0..=90.0).contains(&elevation)
+            && (0.0..=360.0).contains(&azimuth);
+
+        let (elevation, azimuth) = valid.then_some((elevation, azimuth))?;
+        let elevation_rad = elevation.to_radians();
+        let azimuth_rad = azimuth.to_radians();
+        let radius = 1.0 - (elevation_rad / std::f64::consts::FRAC_PI_2);
+        let x = radius * azimuth_rad.sin();
+        let y = radius * azimuth_rad.cos();
+
+        Some((x, y))
+    }
+
+    /// Returns plot-relative cell coordinates (positive downward, origin at the plot's
+    /// top-left corner) from canvas coordinates in `[-1, 1]`.
+    fn project_to_cells(x: f64, y: f64, plot_area: Rect) -> (f64, f64) {
+        (
+            (x + 1.0) * 0.5 * f64::from(plot_area.width),
+            (1.0 - y) * 0.5 * f64::from(plot_area.height),
+        )
+    }
+
+    /// Renders the shared constellation and satellite-state legend.
+    fn render_legend(&self, area: Rect, buf: &mut Buffer) {
+        let states = Line::from_iter(SatelliteState::iter().enumerate().flat_map(
+            |(index, state)| {
+                let separator = (index > 0).then_some(Span::raw("    "));
+                let symbol = Span::styled(state.glyph(), self.style);
+                let label = Span::styled(format!(" {}", state.label()), self.style);
+
+                [separator, Some(symbol), Some(label)].into_iter().flatten()
+            },
+        ))
+        .centered();
+
+        let constellations = Line::from_iter(Gnss::iter().enumerate().flat_map(|(index, gnss)| {
+            let separator = (index > 0).then_some(Span::raw("    "));
+            let symbol = Span::styled("■", self.style.fg(Color::from(gnss)));
+            let label = Span::styled(format!(" {}", gnss.as_code_str()), self.style);
+
+            [separator, Some(symbol), Some(label)].into_iter().flatten()
+        }))
+        .centered();
+
+        let legend = Paragraph::new(Text::from(vec![constellations, states]))
+            .block(
+                Block::new()
+                    .border_type(BorderType::LightDoubleDashed)
+                    .borders(Borders::TOP),
+            )
+            .style(self.style);
+
+        legend.render(area, buf);
+    }
+
+    /// Renders the topocentric satellite hover information table.
+    fn render_satellite_info(&self, area: Rect, buf: &mut Buffer, satellite: &Satellite) {
+        let (upper, lower) = if let Some((elevation, azimuth)) = satellite.topocentric() {
+            (
+                format!("Elevation: {elevation}º"),
+                format!("Azimuth:   {azimuth}º"),
+            )
+        } else {
+            ("Elevation: -".to_string(), "Azimuth:   -".to_string())
+        };
+
+        let rows = [
+            Row::new([
+                Cell::from(format!("GNSS: {}", satellite.gnss().as_str())),
+                Cell::from(upper),
+            ]),
+            Row::new([
+                Cell::from(format!("SVID: {:02}", satellite.svid())),
+                Cell::from(lower),
+            ]),
+        ];
+        let widths = [Constraint::Percentage(40), Constraint::Percentage(60)];
+        let table = Table::new(rows, widths)
+            .block(
+                Block::new()
+                    .border_type(BorderType::LightDoubleDashed)
+                    .borders(Borders::TOP),
+            )
+            .column_spacing(1)
+            .style(self.style);
+
+        Widget::render(table, area, buf);
+    }
+
+    /// Splits the widget into a centered 2:1 plot area and the bottom info strip.
     fn split_area(area: Rect) -> (Rect, Rect) {
         let layout = Layout::vertical([Constraint::Fill(1), Constraint::Max(3)]);
         let [top, bottom] = area.layout(&layout);
@@ -127,33 +201,34 @@ impl<'a> Skyplot<'a> {
 
         (top, bottom)
     }
+}
 
-    /// Calculates the mouse position in the [`Canvas`] coordinates and a threshold radius for mouse
-    /// hovering detection
-    fn get_mouse_position_and_radius(&self, plot_area: Rect) -> Option<((f64, f64), f64)> {
-        let mouse = Position::from(self.mouse_position?);
+impl Hoverable for Skyplot<'_> {
+    type Target<'a>
+        = &'a Satellite
+    where
+        Self: 'a;
 
-        if !plot_area.contains(mouse) {
-            return None;
-        }
+    fn mouse_position(&self) -> Option<(u16, u16)> {
+        self.mouse_position
+    }
 
-        // Calculate the size of a terminal cell in Canvas units
-        let cell_width = 2.0 / plot_area.width as f64;
-        let cell_height = 2.0 / plot_area.height as f64;
+    /// Exposes satellites in plot-relative cell coordinates for hover detection.
+    fn hover_candidates<'a>(
+        &'a self,
+        plot_area: Rect,
+    ) -> impl Iterator<Item = HoverCandidate<Self::Target<'a>>> + 'a {
+        self.satellites.iter().filter_map(move |satellite| {
+            let (x, y) = Self::project_satellite(satellite)?;
+            let (x, y) = Self::project_to_cells(x, y, plot_area);
 
-        // Define a detection radius based on the distance from the cell's center to a vertex of the
-        // cell, with a margin for a more relaxed feeling while hovering
-        let threshold = 1.5 * cell_height.hypot(cell_width) / 2.0;
-
-        // Normalize terminal coordinates (cell center point) relative to canvas origin
-        let canvas_cell_x = (mouse.x - plot_area.x) as f64 + cell_width;
-        let canvas_cell_y = (mouse.y - plot_area.y) as f64 + cell_height;
-
-        // Interpolate to Canvas bounds, inverting Y coordinate due to the Canvas reference frame
-        let canvas_x = -1.0 + (canvas_cell_x / plot_area.width as f64) * 2.0;
-        let canvas_y = 1.0 - (canvas_cell_y / plot_area.height as f64) * 2.0;
-
-        Some(((canvas_x, canvas_y), threshold))
+            Some(HoverCandidate {
+                target: satellite,
+                x,
+                y,
+                priority: 0,
+            })
+        })
     }
 }
 
@@ -191,10 +266,10 @@ impl<'a> Widget for Skyplot<'a> {
         skyplot.render(plot_area, buf);
 
         // If we enabled mouse support print satellite info if a satellite is hovered
-        if let Some(satellite) = self.detect_hovered_satellite(&satellites, plot_area) {
-            render_satellite_info(info_area, buf, self.style, satellite);
+        if let Some(hovered) = self.detect_hovered(plot_area) {
+            self.render_satellite_info(info_area, buf, hovered.target);
         } else {
-            render_satellite_legend(info_area, buf, self.style);
+            self.render_legend(info_area, buf);
         }
     }
 }
@@ -205,7 +280,22 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::gnss::Gnss;
+
+    fn render_satellite_info_to_string(satellite: &Satellite) -> String {
+        let area = Rect::new(0, 0, 80, 5);
+        let mut buffer = Buffer::empty(area);
+        let plot = Skyplot::new(vec![*satellite]);
+        plot.render_satellite_info(area, &mut buffer, satellite);
+
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     fn topocentric_satellite(elevation: f64, azimuth: f64) -> Satellite {
         Satellite::from_topocentric(Gnss::Gps, 2, SatelliteState::Used, elevation, azimuth)
@@ -235,8 +325,8 @@ mod tests {
         assert_eq!(projected.len(), 1);
         assert_eq!(projected[0].satellite().svid(), 2);
 
-        let hovered = plot.detect_hovered_satellite(&projected, plot_area);
-        assert_eq!(hovered.map(|satellite| satellite.svid()), Some(2));
+        let hovered = plot.detect_hovered(plot_area);
+        assert_eq!(hovered.map(|hit| hit.target.svid()), Some(2));
     }
 
     #[test]
@@ -275,5 +365,17 @@ mod tests {
             .join("\n");
         assert!(rendered.contains("Visible"));
         assert!(rendered.contains("Used"));
+    }
+
+    #[test]
+    fn satellite_info_displays_topocentric_coordinates() {
+        let satellite =
+            Satellite::from_topocentric(Gnss::Gps, 2, SatelliteState::Used, 45.0, 120.0);
+        let rendered = render_satellite_info_to_string(&satellite);
+
+        assert!(rendered.contains("GNSS: GPS"));
+        assert!(rendered.contains("SVID: 02"));
+        assert!(rendered.contains("Elevation: 45"));
+        assert!(rendered.contains("Azimuth:   120"));
     }
 }

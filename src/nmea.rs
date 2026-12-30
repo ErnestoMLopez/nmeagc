@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::{NaiveTime, TimeDelta};
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
 use log::debug;
@@ -15,6 +15,7 @@ use nmea::sentences::{FixType, GgaData, GllData, GnsData, GsaData, GsvData, RmcD
 
 use crate::app::{App, AppEvent};
 use crate::event::{Event, EventThread};
+use crate::gnss::history::NavigationHistoryEntry;
 use crate::gnss::{Gnss, GnssSignal, SolutionType, SvData};
 use crate::replay::{ReplayThrottle, ReplayTimestamp};
 
@@ -130,6 +131,48 @@ impl From<nmea::sentences::GnssType> for Gnss {
     }
 }
 
+impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GgaData)> for NavigationHistoryEntry {
+    type Error = ();
+
+    fn try_from(
+        value: (DateTime<Utc>, SolutionType, &nmea::sentences::GgaData),
+    ) -> Result<Self, Self::Error> {
+        let (time, solution_type, gga) = value;
+        let latitude = gga.latitude.ok_or(())?;
+        let longitude = gga.longitude.ok_or(())?;
+        let altitude = gga.altitude.map(f64::from);
+
+        Ok(Self::new(
+            time,
+            latitude,
+            longitude,
+            altitude,
+            solution_type,
+        ))
+    }
+}
+
+impl TryFrom<(DateTime<Utc>, SolutionType, &nmea::sentences::GnsData)> for NavigationHistoryEntry {
+    type Error = ();
+
+    fn try_from(
+        value: (DateTime<Utc>, SolutionType, &nmea::sentences::GnsData),
+    ) -> Result<Self, Self::Error> {
+        let (time, solution_type, gns) = value;
+        let latitude = gns.lat.ok_or(())?;
+        let longitude = gns.lon.ok_or(())?;
+        let altitude = gns.alt.map(f64::from);
+
+        Ok(Self::new(
+            time,
+            latitude,
+            longitude,
+            altitude,
+            solution_type,
+        ))
+    }
+}
+
 /// State accumulated from the received NMEA sentences that is needed to interpret them.
 #[derive(Debug, Default)]
 pub struct NmeaParserData {
@@ -151,6 +194,12 @@ impl App {
             gga.altitude.map(f64::from),
             gga.geoid_separation.map(f64::from),
         );
+
+        if let Some(time) = self.nav_data.time
+            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gga))
+        {
+            self.nav_history.add_entry(nav_entry);
+        }
     }
 
     pub fn update_from_rmc(&mut self, rmc: &RmcData) {
@@ -175,6 +224,12 @@ impl App {
         self.nav_data.update_position(gns.lat, gns.lon);
         self.nav_data
             .update_altitude(gns.alt.map(f64::from), gns.geoid_separation.map(f64::from));
+
+        if let Some(time) = self.nav_data.time
+            && let Ok(nav_entry) = NavigationHistoryEntry::try_from((time, solution_type, gns))
+        {
+            self.nav_history.add_entry(nav_entry);
+        }
     }
 
     pub fn update_from_gsv(&mut self, gsv: &GsvData) {
@@ -500,6 +555,14 @@ mod tests {
             .and_utc();
 
         assert_eq!(app.nav_data.time, Some(expected));
+        assert_eq!(
+            app.nav_history
+                .recent(Duration::ZERO)
+                .next()
+                .unwrap()
+                .solution_type(),
+            SolutionType::Sps3D
+        );
     }
 
     #[test]
@@ -528,6 +591,14 @@ mod tests {
             .unwrap()
             .and_utc();
         assert_eq!(app.nav_data.time, Some(expected));
+        assert_eq!(
+            app.nav_history
+                .recent(Duration::ZERO)
+                .next()
+                .unwrap()
+                .solution_type(),
+            SolutionType::Differential
+        );
     }
 
     #[test]

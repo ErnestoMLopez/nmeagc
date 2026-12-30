@@ -1,6 +1,6 @@
 [package]
 name = "nmeagc"
-version = "0.2.1"
+version = "0.3.0"
 description = "NMEA GNSS data client and visualizer implemented in Rust"
 authors = ["ErnestoMLopez <ernesto.lopez@ing.unlp.edu.ar>"]
 license = "MIT"

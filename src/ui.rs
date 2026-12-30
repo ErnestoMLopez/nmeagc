@@ -1,6 +1,8 @@
 use clap::{crate_name, crate_version};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, HorizontalAlignment, Layout, Margin, Offset, Rect};
+use ratatui::layout::{
+    Constraint, Direction, HorizontalAlignment, Layout, Margin, Offset, Position, Rect,
+};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
@@ -135,7 +137,7 @@ fn render_monitor_tab(app: &mut App, frame: &mut Frame, area: Rect) {
     let skyplot = Skyplot::from(&*app)
         .block(Block::bordered().title("Skyplot").style(THEME.borders))
         .style(THEME.content)
-        .with_hover(app.mouse_position);
+        .with_hover(app.mouse_position.map(Position::from));
     let position_state = &app.widgets.position_plot_state;
     let scatter_state = &app.widgets.scatter_plot_state;
     let position_end = position_state.end_elapsed(&app.nav_history);
@@ -180,7 +182,7 @@ fn render_map_tab(app: &App, frame: &mut Frame, area: Rect) {
         .block(Block::bordered().title("Groundtrack").style(THEME.borders))
         .style(THEME.content)
         .with_satellites(satellites)
-        .with_hover(app.mouse_position);
+        .with_hover(app.mouse_position.map(Position::from));
 
     frame.render_widget(block, nav_area);
     frame.render_widget(groundtrack, map_area);

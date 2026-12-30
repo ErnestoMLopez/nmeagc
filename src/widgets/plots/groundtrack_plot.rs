@@ -12,6 +12,7 @@ use strum::IntoEnumIterator;
 use super::satellite::{PlotableSatellite, Satellite, SatelliteState};
 use super::{MAX_SERIES_SAMPLES, PlotBounds, SeriesData};
 use crate::gnss::history::{NavigationHistoryEntry, NavigationHistoryIter};
+use crate::widgets::coordinates::PlotPoint;
 use crate::widgets::hover::{HoverCandidate, Hoverable};
 use crate::widgets::plots::SolutionStatus;
 use crate::widgets::popup::Popup;
@@ -21,7 +22,7 @@ pub struct GroundtrackPlot<'a> {
     satellites: Vec<Satellite>,
     block: Option<Block<'a>>,
     style: Style,
-    mouse_position: Option<(u16, u16)>,
+    mouse_position: Option<Position>,
 }
 
 impl<'a> GroundtrackPlot<'a> {
@@ -51,7 +52,7 @@ impl<'a> GroundtrackPlot<'a> {
 
     /// Enables satellite hover information at the given terminal cell.
     #[must_use = "method moves the value of self and returns the modified value"]
-    pub fn with_hover(mut self, mouse_position: Option<(u16, u16)>) -> Self {
+    pub fn with_hover(mut self, mouse_position: Option<Position>) -> Self {
         self.mouse_position = mouse_position;
         self
     }
@@ -129,50 +130,27 @@ impl<'a> GroundtrackPlot<'a> {
         }
     }
 
-    /// Returns satellites with valid geodetic positions as longitude/latitude [º] points.
+    /// Returns satellites with valid geodetic positions in map plot coordinates.
     fn plotable_satellites(&self) -> Vec<PlotableSatellite<'_>> {
         self.satellites
             .iter()
             .filter_map(|satellite| {
-                let (x, y) = Self::project_satellite(satellite)?;
-                Some(PlotableSatellite::new(satellite, x, y))
+                let point = Self::project_satellite(satellite)?;
+                Some(PlotableSatellite::new(satellite, point))
             })
             .collect()
     }
 
-    /// Returns canvas coordinates for the satellite, which are directly the map coordinates as
-    /// (longitude, latitude) (°) from the satellite's geodetic position when valid.
-    fn project_satellite(satellite: &Satellite) -> Option<(f64, f64)> {
+    /// Returns map plot coordinates as (longitude, latitude) [º] from the satellite's geodetic
+    /// position when valid.
+    fn project_satellite(satellite: &Satellite) -> Option<PlotPoint> {
         let (latitude, longitude) = satellite.geodetic()?;
         let valid = latitude.is_finite()
             && longitude.is_finite()
             && (-90.0..=90.0).contains(&latitude)
             && (-180.0..=180.0).contains(&longitude);
 
-        valid.then_some((longitude, latitude))
-    }
-
-    /// Returns plot-relative cell coordinates (positive downward, origin at the plot's
-    /// top-left corner) from canvas coordinates inside the map `bounds`.
-    fn project_to_cells(bounds: PlotBounds, x: f64, y: f64, plot_area: Rect) -> Option<(f64, f64)> {
-        let width = bounds.x_max - bounds.x_min;
-        let height = bounds.y_max - bounds.y_min;
-        if width <= 0.0
-            || height <= 0.0
-            || !width.is_finite()
-            || !height.is_finite()
-            || x < bounds.x_min
-            || x > bounds.x_max
-            || y < bounds.y_min
-            || y > bounds.y_max
-        {
-            return None;
-        }
-
-        Some((
-            (x - bounds.x_min) / width * f64::from(plot_area.width),
-            (bounds.y_max - y) / height * f64::from(plot_area.height),
-        ))
+        valid.then(|| PlotPoint::new(longitude, latitude))
     }
 
     /// Renders the last-position popup anchored next to the marker cell.
@@ -296,7 +274,7 @@ impl Hoverable for GroundtrackPlot<'_> {
     where
         Self: 'a;
 
-    fn mouse_position(&self) -> Option<(u16, u16)> {
+    fn mouse_position(&self) -> Option<Position> {
         self.mouse_position
     }
 
@@ -309,25 +287,23 @@ impl Hoverable for GroundtrackPlot<'_> {
         let bounds = self.data.bounds;
 
         let last_position = self.data.last_position.iter().filter_map(move |entry| {
-            let (x, y) =
-                Self::project_to_cells(bounds, entry.longitude(), entry.latitude(), plot_area)?;
+            let point = PlotPoint::new(entry.longitude(), entry.latitude());
+            let position = point.to_cells(bounds, plot_area)?;
 
             Some(HoverCandidate {
                 target: GroundtrackHoverTarget::LastPosition(entry),
-                x,
-                y,
+                position,
                 priority: 0,
             })
         });
 
         let satellites = self.satellites.iter().filter_map(move |satellite| {
-            let (longitude, latitude) = Self::project_satellite(satellite)?;
-            let (x, y) = Self::project_to_cells(bounds, longitude, latitude, plot_area)?;
+            let point = Self::project_satellite(satellite)?;
+            let position = point.to_cells(bounds, plot_area)?;
 
             Some(HoverCandidate {
                 target: GroundtrackHoverTarget::Satellite(satellite),
-                x,
-                y,
+                position,
                 priority: 1,
             })
         });
@@ -576,7 +552,7 @@ mod tests {
         let rendered = render_to_string(
             groundtrack_plot(&samples)
                 .with_satellites(vec![centered_satellite()])
-                .with_hover(Some((40, 12))),
+                .with_hover(Some(Position::new(40, 12))),
             80,
             24,
         );
@@ -609,7 +585,7 @@ mod tests {
     fn hover_detection_uses_map_bounds() {
         let samples = [sample(0.0, 60.0, 60.0, SolutionType::Sps3D)];
         let mut plot = groundtrack_plot(&samples).with_satellites(vec![centered_satellite()]);
-        plot.mouse_position = Some((40, 12));
+        plot.mouse_position = Some(Position::new(40, 12));
 
         let plot_area = Rect::new(0, 0, 80, 24);
         let hovered = plot.detect_hovered(plot_area);
@@ -618,15 +594,18 @@ mod tests {
             Some(GroundtrackHoverTarget::Satellite(satellite)) if satellite.svid() == 2
         ));
 
-        plot.mouse_position = Some((0, 0));
+        plot.mouse_position = Some(Position::new(0, 0));
         assert!(plot.detect_hovered(plot_area).is_none());
     }
 
     #[test]
     fn last_position_hover_shows_popup() {
         let samples = [sample(0.0, 53.1, -149.9, SolutionType::RtkFixed)];
-        let rendered =
-            render_to_string(groundtrack_plot(&samples).with_hover(Some((6, 4))), 80, 24);
+        let rendered = render_to_string(
+            groundtrack_plot(&samples).with_hover(Some(Position::new(6, 4))),
+            80,
+            24,
+        );
 
         assert!(rendered.contains("Last position"));
         assert!(rendered.contains("Latitude: 53.10000º"));
@@ -644,7 +623,7 @@ mod tests {
         let rendered = render_to_string(
             groundtrack_plot(&samples)
                 .with_satellites(vec![centered_satellite()])
-                .with_hover(Some((40, 12))),
+                .with_hover(Some(Position::new(40, 12))),
             80,
             24,
         );

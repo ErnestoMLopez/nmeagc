@@ -1,5 +1,5 @@
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span, Text};
@@ -9,18 +9,22 @@ use ratatui::widgets::{
 };
 use strum::IntoEnumIterator;
 
+use super::PlotBounds;
 use super::satellite::{PlotableSatellite, Satellite, SatelliteState};
 use crate::gnss::Gnss;
+use crate::widgets::coordinates::PlotPoint;
 use crate::widgets::hover::{HoverCandidate, Hoverable};
 
 pub struct Skyplot<'a> {
     satellites: Vec<Satellite>,
     block: Option<Block<'a>>,
     style: Style,
-    mouse_position: Option<(u16, u16)>,
+    mouse_position: Option<Position>,
 }
 
 impl<'a> Skyplot<'a> {
+    const PLOT_BOUNDS: PlotBounds = PlotBounds::new(-1.0, 1.0, -1.0, 1.0);
+
     pub fn new(satellites: Vec<Satellite>) -> Self {
         Self {
             satellites,
@@ -44,7 +48,7 @@ impl<'a> Skyplot<'a> {
     }
 
     #[must_use = "method moves the value of self and returns the modified value"]
-    pub fn with_hover(mut self, mouse_position: Option<(u16, u16)>) -> Self {
+    pub fn with_hover(mut self, mouse_position: Option<Position>) -> Self {
         self.mouse_position = mouse_position;
         self
     }
@@ -80,20 +84,20 @@ impl<'a> Skyplot<'a> {
         }
     }
 
-    /// Projects valid topocentric satellites into normalized canvas coordinates.
+    /// Projects valid topocentric satellites into plot coordinates.
     fn plotable_satellites(&self) -> Vec<PlotableSatellite<'_>> {
         self.satellites
             .iter()
             .filter_map(|satellite| {
-                let (x, y) = Self::project_satellite(satellite)?;
-                Some(PlotableSatellite::new(satellite, x, y))
+                let point = Self::project_satellite(satellite)?;
+                Some(PlotableSatellite::new(satellite, point))
             })
             .collect()
     }
 
-    /// Returns normalized canvas coordinates in `[-1, 1]` from topocentric angles of elevation and
-    /// azimuth (°), where X/Y point east/north, and radius grows toward the horizon.
-    fn project_satellite(satellite: &Satellite) -> Option<(f64, f64)> {
+    /// Returns plot coordinates in `[-1, 1]` from topocentric angles of elevation and azimuth
+    /// (°), where X/Y point east/north, and radius grows toward the horizon.
+    fn project_satellite(satellite: &Satellite) -> Option<PlotPoint> {
         let (elevation, azimuth) = satellite.topocentric()?;
         let valid = elevation.is_finite()
             && azimuth.is_finite()
@@ -107,16 +111,7 @@ impl<'a> Skyplot<'a> {
         let x = radius * azimuth_rad.sin();
         let y = radius * azimuth_rad.cos();
 
-        Some((x, y))
-    }
-
-    /// Returns plot-relative cell coordinates (positive downward, origin at the plot's
-    /// top-left corner) from canvas coordinates in `[-1, 1]`.
-    fn project_to_cells(x: f64, y: f64, plot_area: Rect) -> (f64, f64) {
-        (
-            (x + 1.0) * 0.5 * f64::from(plot_area.width),
-            (1.0 - y) * 0.5 * f64::from(plot_area.height),
-        )
+        Some(PlotPoint::new(x, y))
     }
 
     /// Renders the shared constellation and satellite-state legend.
@@ -209,7 +204,7 @@ impl Hoverable for Skyplot<'_> {
     where
         Self: 'a;
 
-    fn mouse_position(&self) -> Option<(u16, u16)> {
+    fn mouse_position(&self) -> Option<Position> {
         self.mouse_position
     }
 
@@ -219,13 +214,12 @@ impl Hoverable for Skyplot<'_> {
         plot_area: Rect,
     ) -> impl Iterator<Item = HoverCandidate<Self::Target<'a>>> + 'a {
         self.satellites.iter().filter_map(move |satellite| {
-            let (x, y) = Self::project_satellite(satellite)?;
-            let (x, y) = Self::project_to_cells(x, y, plot_area);
+            let point = Self::project_satellite(satellite)?;
+            let position = point.to_cells(Self::PLOT_BOUNDS, plot_area)?;
 
             Some(HoverCandidate {
                 target: satellite,
-                x,
-                y,
+                position,
                 priority: 0,
             })
         })
@@ -255,8 +249,8 @@ impl<'a> Widget for Skyplot<'a> {
         let skyplot = Canvas::default()
             .background_color(self.style.bg.unwrap_or(Color::Reset))
             .marker(Marker::Braille)
-            .x_bounds([-1.0, 1.0])
-            .y_bounds([-1.0, 1.0])
+            .x_bounds([Self::PLOT_BOUNDS.x_min, Self::PLOT_BOUNDS.x_max])
+            .y_bounds([Self::PLOT_BOUNDS.y_min, Self::PLOT_BOUNDS.y_max])
             .paint(|ctx| {
                 Self::draw_grid(ctx);
                 ctx.layer();
@@ -309,8 +303,8 @@ mod tests {
         assert_eq!(projected.len(), 1);
         let satellite = &projected[0];
         assert_eq!(satellite.satellite().svid(), 2);
-        assert!(satellite.x.abs() < 1e-9);
-        assert!(satellite.y.abs() < 1e-9);
+        assert!(satellite.point().x().abs() < 1e-9);
+        assert!(satellite.point().y().abs() < 1e-9);
     }
 
     #[test]
@@ -318,7 +312,7 @@ mod tests {
         let geodetic =
             Satellite::from_geodetic(Gnss::Gps, 1, SatelliteState::Visible, 53.0, -150.0);
         let mut plot = Skyplot::new(vec![geodetic, topocentric_satellite(90.0, 0.0)]);
-        plot.mouse_position = Some((40, 10));
+        plot.mouse_position = Some(Position::new(40, 10));
 
         let plot_area = Rect::new(0, 0, 80, 20);
         let projected = plot.plotable_satellites();

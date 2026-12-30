@@ -5,6 +5,7 @@ use strum::EnumIter;
 
 use crate::frames::{Ecef, Ellipsoid};
 use crate::gnss::Gnss;
+use crate::widgets::coordinates::PlotPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
 pub enum SatelliteState {
@@ -57,15 +58,13 @@ impl From<Gnss> for Color {
 /// A projected satellite marker ready for canvas rendering.
 pub(super) struct PlotableSatellite<'a> {
     satellite: &'a Satellite,
-    /// Canvas X coordinate
-    pub(super) x: f64,
-    /// Canvas Y coordinate
-    pub(super) y: f64,
+    /// Satellite position in the plot's coordinate space.
+    point: PlotPoint,
 }
 
 impl<'a> PlotableSatellite<'a> {
-    pub(super) const fn new(satellite: &'a Satellite, x: f64, y: f64) -> Self {
-        Self { satellite, x, y }
+    pub(super) const fn new(satellite: &'a Satellite, point: PlotPoint) -> Self {
+        Self { satellite, point }
     }
 
     pub(super) const fn state(&self) -> SatelliteState {
@@ -77,6 +76,11 @@ impl<'a> PlotableSatellite<'a> {
         self.satellite
     }
 
+    #[cfg(test)]
+    pub(super) const fn point(&self) -> PlotPoint {
+        self.point
+    }
+
     fn color(&self) -> Color {
         Color::from(self.satellite.gnss())
     }
@@ -84,7 +88,7 @@ impl<'a> PlotableSatellite<'a> {
 
 impl Shape for PlotableSatellite<'_> {
     fn draw(&self, painter: &mut Painter) {
-        if let Some((x, y)) = painter.get_point(self.x, self.y) {
+        if let Some((x, y)) = painter.get_point(self.point.x(), self.point.y()) {
             painter.paint(x, y, self.color());
         }
     }
